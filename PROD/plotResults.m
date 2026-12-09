@@ -130,24 +130,24 @@ saveThesisFigure(fig, f);
 end
 
 function f = plotMlGain(T, P, f)
-% Συνεισφορά της απόφασης ML: ίδια πολιτική με και χωρίς το gate.
+% Συνεισφορά της απόφασης ML: ίδια πολιτική με και χωρίς ML.
 C = thesisColors();
 pairs = ["ActualML","Actual"; "ActualMLBML","ActualMLB"];
-pairLbl = {'Hybrid: with vs without ML gate', 'Hybrid + MLB: with vs without ML gate'};
+pairLbl = {'Hybrid: with vs without ML', 'Hybrid + MLB: with vs without ML'};
 mobRows = {'PingPongRate_perUserMin','Ping-pong rate',-1; 'HoRate_perUserMin','Handover rate',-1; ...
            'HoRateTerrTerr_perUserMin','  of which TN–TN',-1; 'RlfRate_perUserMin','RLF rate',-1; ...
            'HoFailRate_perUserMin','HO failure rate',-1};
 relRows = {'MeanCapacity_Mbps','Mean user rate',1; 'TotalRate_Mbps','Network throughput',1; ...
            'BitPerJouleRf','Energy efficiency (RF)',1};
 ppRows  = {'PingPongFrac','Ping-pong share of HOs',-1; 'HoFailFrac','HO failure ratio',-1};
-heldRow = {'HoHeldRate_perUserMin','HO commands held by the gate',0};
+heldRow = {'HoHeldRate_perUserMin','HO commands deferred by ML',0};
 
 fig = thesisFigure(17, 14);
 tl = tiledlayout(fig, 2, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
 spec = {mobRows,'rel','(a) Mobility events','Change [%]'; ...
         relRows,'rel','(b) Throughput and energy','Change [%]'; ...
         ppRows,'pp','(c) Ratios (TR 36.839 Def. 4, 5)','Change [percentage points]'; ...
-        heldRow,'abs','(d) Gate activity','Events per user per minute'};
+        heldRow,'abs','(d) Deferred handovers','Events per user per minute'};
 for t = 1:4
     rows = spec{t,1};
     ax = nexttile(tl, t);
@@ -161,11 +161,11 @@ for t = 1:4
     ax.XAxis.Exponent = 0;
 end
 addLegend(tl, C.cat(1:2,:), pairLbl);
-title(tl, 'ML handover gate at the gNB (TS 38.300 §9.2.3.2.1, TR 37.817 §5.3)', ...
+title(tl, 'ML-assisted handover decision at the gNB (TS 38.300 §9.2.3.2.1, TR 37.817 §5.3)', ...
     'FontWeight', 'bold', 'FontSize', 10);
 gateTxt = '';
 if isfield(P, 'gate') && ~isempty(P.gate)
-    gateTxt = sprintf(['Random forest, %d trees: A3-triggered HO held if P(ping-pong) > %.3f, ' ...
+    gateTxt = sprintf(['Random forest, %d trees: A3-triggered HO deferred if P(ping-pong) > %.3f, ' ...
         're-evaluated every %d ms (reportInterval)'], P.gate.NumTrees, P.gate.Threshold, ...
         P.mlReportIntervalMs);
 end
@@ -553,8 +553,8 @@ switch char(name)
     case 'SatelliteOnly',      s = 'NTN only';
     case 'ActualMLB',          s = 'Hybrid + MLB';
     case 'TerrestrialOnlyMLB', s = 'TN only + MLB';
-    case 'ActualML',           s = 'Hybrid + ML gate';
-    case 'ActualMLBML',        s = 'Hybrid + MLB + ML gate';
+    case 'ActualML',           s = 'Hybrid + ML';
+    case 'ActualMLBML',        s = 'Hybrid + MLB + ML';
     otherwise,                 s = char(name);
 end
 end

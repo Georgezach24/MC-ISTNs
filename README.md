@@ -33,7 +33,10 @@
 | `Actual` | επίγειοι και δορυφορικοί υποψήφιοι, A3 |
 | `TerrestrialOnly` / `SatelliteOnly` | μόνο ένα σκέλος |
 | `ActualMLB` / `TerrestrialOnlyMLB` | A3 με εξισορρόπηση φόρτου |
-| `ActualML` / `ActualMLBML` | ίδιες με απόφαση ML: αναμονή αν P(ping-pong) > κατώφλι |
+| `ActualML` / `ActualMLBML` | ίδιες με απόφαση ML: αναβολή του handover αν P(ping-pong) > κατώφλι |
+
+Στα γραφήματα οι πολιτικές εμφανίζονται ως Hybrid, TN only, NTN only,
+Hybrid + MLB, TN only + MLB, Hybrid + ML και Hybrid + MLB + ML.
 
 ## Απόφαση handover με ML
 
@@ -44,14 +47,30 @@
   ετικέτα, ποτέ ως είσοδος.
 - **Εκπαίδευση.** Random Forest σε ξεχωριστούς σπόρους (seed 1000), με CV ανά
   διέλευση· κατώφλι μέγιστου F1 στις out-of-fold προβλέψεις.
-- **Αξιολόγηση.** Σε κλειστό βρόχο (seed 42).
+- **Απόφαση.** Μετά τον TTT, ο σταθμός ρωτά το μοντέλο πριν στείλει την εντολή.
+  Αν P(ping-pong) > 0.069, το handover αναβάλλεται έως την επόμενη αναφορά
+  (`reportInterval` 240 ms → 2 βήματα). Αν η συνθήκη A3 πάψει να ισχύει, το
+  handover ακυρώνεται. Ο στόχος και οι παράμετροι του A3 δεν αλλάζουν.
+- **Αξιολόγηση.** Σε κλειστό βρόχο (seed 42). Τα χαρακτηριστικά κάθε εντολής
+  υπολογίζονται δύο φορές (απόφαση και καταγραφή) και συγκρίνονται bit προς bit.
 - **Αποτελέσματα.** Συμπεράσματα και αριθμοί στο [THESIS_NOTES.md](THESIS_NOTES.md).
+
+## Κύρια αποτελέσματα
+
+300 διελεύσεις, διαφορές κατά ζεύγη με 95% CI.
+
+| Σύγκριση | Αποτέλεσμα |
+|---|---|
+| Hybrid έναντι TN only | −71% RLF, +56.7% ενεργειακή απόδοση, −11.1% μέσος ρυθμός (43.5% των χρηστών στον δορυφόρο) |
+| Hybrid + MLB έναντι Hybrid | +11.9% μέσος ρυθμός, στόχος υπηρεσίας 75.9% → 93.2%, αλλά +77% handovers και ×9.9 ping-pong |
+| Hybrid + MLB + ML έναντι Hybrid + MLB | −33.2% ping-pong, −5.6% handovers, −3.6% RLF, ρυθμός και ενέργεια αμετάβλητα |
+| Hybrid + ML έναντι Hybrid | σχεδόν καμία επέμβαση (0.001 αναβολές ανά χρήστη ανά λεπτό) |
 
 ## Εκτέλεση
 
 Απαιτήσεις:
 
-- MATLAB R2024b με 5G, Mapping, Phased Array και Communications Toolbox.
+- MATLAB R2026a (ή νεότερο) με 5G, Mapping, Phased Array και Communications Toolbox.
 - Parallel Computing Toolbox (προαιρετικό).
 - Python 3 με `Model/requirements.txt`.
 
@@ -93,7 +112,7 @@ python Model/train_handover_gate.py --plots-only
 |---|---|
 | `policy_gain.png` | Υβριδικό δίκτυο έναντι TN only / NTN only: σχετική μεταβολή ρυθμού, ενέργειας, φασματικής απόδοσης, και μεταβολή σε ποσοστιαίες μονάδες |
 | `mlb_gain.png` | MLB: κέρδος σε ρυθμό/ενέργεια και κόστος σε HO, RLF, ping-pong |
-| `ml_gain.png` | ML handover gate: μεταβολή κινητικότητας, ρυθμού, λόγων και δραστηριότητα του gate |
+| `ml_gain.png` | Απόφαση handover με ML: μεταβολή κινητικότητας, ρυθμού, λόγων και handovers που αναβλήθηκαν |
 | `handover_rates.png` | HO ανά τύπο, ping-pong, RLF και λόγος αποτυχίας HO ανά πολιτική |
 | `convergence.png` | Σύγκλιση των 95% CI με το πλήθος διελεύσεων |
 | `reference_pass.png` | Χρονοσειρές της διέλευσης αναφοράς: ανύψωση, χρήστες ανά στρώμα, SINR, ρυθμός |
@@ -121,9 +140,22 @@ PROD/
   saveRunVersion.m         αρχειοθέτηση εκτέλεσης στο Results/runs/
   *Validation.m            επαληθεύσεις: ισοζύγιο ζεύξης, γεωμετρία, ενεργειακό μοντέλο
 Model/
-  train_handover_gate.py   εκπαίδευση της απόφασης handover
+  train_handover_gate.py   εκπαίδευση του μοντέλου της απόφασης handover (Random Forest, κατώφλι, εξαγωγή σε .mat)
   results_handover_gate/   μοντέλο, metrics.json, γραφήματα
 Results/                   γραφήματα και simulation_results.mat της τελικής εκτέλεσης
 Results/runs/              παράμετροι και έξοδοι κάθε εκτέλεσης
 Dataset/                   dataset.csv, handover_events.mat (παράγονται, εκτός git)
+Thesis/latex/              κείμενο της διπλωματικής σε LaTeX (τοπικά, εκτός git)
+```
+
+## Διπλωματική (LaTeX)
+
+Το κείμενο βρίσκεται στο `Thesis/latex/` (8 κεφάλαια και Παράρτημα Α με όλες τις
+παραμέτρους και τις πηγές τους). Τα σχήματα του `Thesis/latex/figures/` είναι
+αντίγραφα των PNG του `Results/` και του `Model/results_handover_gate/`.
+Μεταγλώττιση με XeLaTeX και biber:
+
+```bash
+cd Thesis/latex
+xelatex main && biber main && xelatex main && xelatex main
 ```
