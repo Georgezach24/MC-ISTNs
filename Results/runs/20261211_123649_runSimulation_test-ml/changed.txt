@@ -1,0 +1,22 @@
+Compared with 20261211_123354_runSimulation_test-train
+
+  ~ configuration : MultiConn  ->  MultiConn + ML
+  ~ datasetBytes : 3160291  ->  3159084
+  ~ datasetPath : /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test6a/Dataset/dataset.csv  ->  /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test6b/Dataset/dataset.csv
+  ~ datasetSha256 : f958a6c499042f1b2047380eb9b7a429af6d4e8b022c6aa38f981aa8e70c9b65  ->  e24184eda062314d14947d5026a02d0349dd2639fb6af99030c651db0c77f757
+  ~ handoverEvents : 1017  ->  845
+  ~ handoverEventsPath : /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test6a/Dataset/handover_events.mat  ->  /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test6b/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : de6277988352e89bc1bc585c9d2f5f6a2733d3095dacc4aefa4fcf73a26bf8ad  ->  9595d4ece42122f3d8393ec0b8cb87c23a04b136d46a8f850092c6b516f7434a
+  + mlGate.Features = NumUsers, ReturnToPrev, StayFrom_s, DistFrom_m, DistTo_m, LoadFrom, LoadTo, UsersOnFrom, UsersOnTo, FromSat, ToSat
+  + mlGate.Hidden = 32
+  + mlGate.NumTrees = NaN
+  + mlGate.Path = /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/lstm_smoke2/handover_lstm.mat
+  + mlGate.ReportSteps = 2
+  + mlGate.SelfTestMaxErr = 5.3130429e-08
+  + mlGate.SelfTestSamples = 269
+  + mlGate.Sha256 = 4de04e90ac719abe49449a7faf71afa3299c338700b5d4acc77c801cab952575
+  + mlGate.Threshold = 0.54282326
+  + mlGate.Type = LSTM
+  ~ mlGateChecks : 0  ->  845
+  ~ policyMetrics : MeanCapacity_Mbps, TotalRate_Mbps, FracServed, FracBelowTarget, FracOutage, BitPerJouleRf, Spectrum_MHz, HoRate_perUserMin, HoRateTerrTerr_perUserMin, HoRateTerrSat_perUserMin, HoRateSatSat_perUserMin, PingPongRate_perUserMin, RlfRate_perUserMin, RlfRateTerr_perUserMin, RlfRateSat_perUserMin, HoFailRate_perUserMin, FracSatellite, FracMultiConn, SnAddRate_perUserMin, SnChangeRate_perUserMin, ScgFailRate_perUserMin, SnReleaseRate_perUserMin, SpectralEff_bpsHz, PingPongFrac, HoFailFrac  ->  MeanCapacity_Mbps, TotalRate_Mbps, FracServed, FracBelowTarget, FracOutage, BitPerJouleRf, Spectrum_MHz, HoRate_perUserMin, HoRateTerrTerr_perUserMin, HoRateTerrSat_perUserMin, HoRateSatSat_perUserMin, PingPongRate_perUserMin, RlfRate_perUserMin, RlfRateTerr_perUserMin, RlfRateSat_perUserMin, HoFailRate_perUserMin, FracSatellite, FracMultiConn, SnAddRate_perUserMin, SnChangeRate_perUserMin, ScgFailRate_perUserMin, SnReleaseRate_perUserMin, HoHeldRate_perUserMin, SpectralEff_bpsHz, PingPongFrac, HoFailFrac
+  ~ rngSeed : 7  ->  42
