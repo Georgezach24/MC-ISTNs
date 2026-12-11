@@ -11,7 +11,7 @@ Model/train_handover_lstm.py
 (Aggarwal et al.) και τα στατικά χαρακτηριστικά του handover.
 
 Δεδομένα: handover_events.mat μιας συνεχούς εκτέλεσης χωρίς μοντέλο (σπόρος ≠ 42),
-πολιτικές Actual/ActualMLB. Διαχωρισμός ανά χρήστη (GroupKFold).
+διαμόρφωση MultiConn (handovers του MN). Διαχωρισμός ανά χρήστη (GroupKFold).
 Κατώφλι: μέγιστο F1 στις out-of-fold προβλέψεις (Lipton, Elkan & Narayanaswamy 2014).
 Έξοδοι: Model/results_handover_lstm/ (handover_lstm.mat, metrics.json, *.png)
 
@@ -55,8 +55,8 @@ from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = Path(__file__).resolve().parent / "results_handover_lstm"
 
-# MultiConn: ίδιοι handovers του MN με την Actual (ο MN είναι ο κόμβος της υβριδικής πολιτικής).
-TRAIN_POLICIES = ("Actual", "ActualMLB")
+# Μία διαμόρφωση: πολυσυνδεσιμότητα (handovers του MN).
+TRAIN_POLICIES = ("MultiConn",)
 
 # Ακολουθίες (ίδια σειρά με το logHandoverEvents.m): παλαιότερο -> τρέχον βήμα.
 SEQ_FIELDS = ["SeqSinrFrom", "SeqSinrTo", "SeqElevFrom", "SeqElevTo"]
@@ -64,7 +64,7 @@ SEQ_FIELDS = ["SeqSinrFrom", "SeqSinrTo", "SeqElevFrom", "SeqElevTo"]
 STATIC = [
     "NumUsers", "ReturnToPrev", "StayFrom_s",
     "DistFrom_m", "DistTo_m",
-    "LoadFrom", "LoadTo", "UsersOnFrom", "UsersOnTo", "MlbOffset_dB",
+    "LoadFrom", "LoadTo", "UsersOnFrom", "UsersOnTo",
     "FromSat", "ToSat",
 ]
 OUTCOME_COLUMNS = {"Outcome", "StayTo_s", "NextNode", "NextCause", "Censored",

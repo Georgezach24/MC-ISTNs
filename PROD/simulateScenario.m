@@ -7,8 +7,8 @@ function [bestNodeVec, bestNodeTypeVec, bestDistanceVec, bestPathLossVec, ...
     bsUnavailReasonVec, satUnavailReasonVec, policyKpis, newDecision] = ...
     simulateScenario(bs_geo, user_geo, sat_geo, wgs84, simParameters, satParameters, ...
                      prevChannelState, prevDecision)
-% Ένα βήμα: SINR κάθε υποψηφίου, επιλογή κόμβου ανά πολιτική (A3, RLF),
-% χωρητικότητα και ενέργεια. Όλες οι πολιτικές στο ίδιο κανάλι.
+% Ένα βήμα: SINR κάθε υποψηφίου, επιλογή MN και SN (A3, RLF· MR-DC, TS 37.340),
+% χωρητικότητα και ενέργεια.
 % prevChannelState/prevDecision: προηγούμενο βήμα (κενά στην αρχή).
 if nargin < 7
     prevChannelState = [];
@@ -114,15 +114,6 @@ mob = struct('MinUsableDb', minUsableSinrDb, 'HysDb', hysDb, 'NTtt', nTtt, ...
     'QoutDb', rlfP.QoutDb, 'QinDb', rlfP.QinDb, 'N310', rlfP.N310, 'N311', rlfP.N311, ...
     'NT310', max(1, ceil(rlfP.T310Ms / (dtSecHys*1000))), 'NReport', 0);
 
-%% ------------------ Εξισορρόπηση φόρτου (MLB) ------------------
-% TS 38.300 §15.5.1: Ocn ανάλογο της διαφοράς φόρτου (Nasri & Altman,
-% arXiv:1307.1212), στρογγυλεμένο στο Q-OffsetRange (TS 38.331).
-if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'MlbMaxOffsetDb')
-    mlbMaxOffsetDb = simParameters.Mobility.MlbMaxOffsetDb;
-else
-    mlbMaxOffsetDb = 6;   % = HMmax - f(0) του Nasri & Altman
-end
-
 %% ------------------ Απόφαση handover με ML ------------------
 % Μετά την αναφορά A3 (TS 38.300 §9.2.3.2.1· TR 37.817 §5.3): αν P(ping-pong)
 % > κατώφλι, αναμονή για την επόμενη αναφορά (reportInterval).
@@ -149,65 +140,45 @@ l3Alpha      = min(max(measParam(simParameters, 'L3Alpha', 1), 0), 1);
 %% ------------------ Αποθήκευση αποτελεσμάτων ------------------
 bestNodeVec         = strings(numUsers,1);
 bestNodeTypeVec     = strings(numUsers,1);
-bestBsNodeVec       = strings(numUsers,1);   % καλύτερος BS, για τη σύγκριση πολιτικών
-% Πολιτικές: οι τρεις βασικές, οι δύο εκδοχές με MLB (ίδιος A3 + μετατόπιση) και
-% η πολυσυνδεσιμότητα MultiConn (MR-DC, TS 37.340): MN ο κόμβος της μεικτής
-% πολιτικής (TN ή NTN, TR 38.821 §5.3.2), SN ο καλύτερος του άλλου στρώματος.
-policyNamesLocal    = {'Actual','TerrestrialOnly','SatelliteOnly', ...
-                       'ActualMLB','TerrestrialOnlyMLB','MultiConn'};
-policyBaseLocal     = {'Actual','TerrestrialOnly','SatelliteOnly', ...
-                       'Actual','TerrestrialOnly','Actual'};
-policyMlbLocal      = [false false false true true false];
-policyMcLocal       = [false false false false false true];
-policyMlLocal       = false(1, 6);
-% Με μοντέλο: η μεικτή χωρίς και με MLB και η MultiConn, με την απόφαση του σταθμού από το ML.
-if hasMl
-    policyNamesLocal = [policyNamesLocal, {'ActualML','ActualMLBML','MultiConnML'}];
-    policyBaseLocal  = [policyBaseLocal,  {'Actual','Actual','Actual'}];
-    policyMlbLocal   = [policyMlbLocal, false, true, false];
-    policyMcLocal    = [policyMcLocal, false, false, true];
-    policyMlLocal    = [policyMlLocal, true, true, true];
-end
-numPolLocal         = numel(policyNamesLocal);
+bestBsNodeVec       = strings(numUsers,1);   % καλύτερος BS
+% Μία διαμόρφωση: πολυσυνδεσιμότητα MR-DC (TS 37.340). MN: ο κόμβος της απόφασης
+% SINR + A3 σε όλους τους υποψηφίους (TN ή NTN, TR 38.821 §5.3.2)· SN: ο καλύτερος
+% κόμβος του άλλου στρώματος. Με μοντέλο, η απόφαση HO του MN περνά από το ML.
+polName = 'MultiConn';
 % Ό,τι είδε το μοντέλο: τα στατικά χαρακτηριστικά και η ακολουθία των 2 s
 % (histW βήματα x [SINR από, SINR προς, ανύψωση από, ανύψωση προς]).
 nGateFeat           = numel(handoverFeatures()) + 4*(2*round(1/dtSecHys) + 1);
-% Κατάσταση απόφασης ανά πολιτική και χρήστη:
-%   Node/Pending/Count   εξυπηρετών, υποψήφιος του A3, βήματα επιβεβαίωσης
-%   Wait                 βήματα ως την επόμενη αναφορά μετά από αναμονή (*ML)
+% Κατάσταση απόφασης ανά χρήστη:
+%   Node/Pending/Count   MN (PCell), υποψήφιος του A3, βήματα επιβεβαίωσης
+%   Wait                 βήματα ως την επόμενη αναφορά μετά από αναμονή (ML)
 %   Prev/Stay            κόμβος πριν το τελευταίο HO και βήματα παραμονής (ping-pong)
-%   Cause/Offset         πώς άλλαξε ο κόμβος ("HO", "RLF", "HOF", "") και η μετατόπιση
-%   Attempt/AttemptOffset στόχος και μετατόπιση της εντολής HO του βήματος
+%   Cause                πώς άλλαξε ο κόμβος ("HO", "RLF", "HOF", "")
+%   Attempt              στόχος της εντολής HO του βήματος
 %   Oos/Is/T310          μετρητές N310/N311 και βήματα του T310 (-1 = σταματημένος)
-%   LoadNode/LoadRho     εικονικός φόρτος ανά κόμβο (αναφορά φόρτου, TS 38.300 §15.5.1)
-%   GateFeat             χαρακτηριστικά που είδε το μοντέλο (*ML· NaN = δεν ρωτήθηκε)
-%   Sn*                  ίδια κατάσταση για τον SN (PSCell) των MultiConn*
+%   LoadNode/LoadRho     εικονικός φόρτος ανά κόμβο (αναφορά φόρτου, TS 38.423 §9.1.3.18)
+%   GateFeat             ό,τι είδε το μοντέλο (ML· NaN = δεν ρωτήθηκε)
+%   Sn*                  ίδια κατάσταση για τον SN (PSCell)
 newDecision = struct();
-for pI = 1:numPolLocal
-    newDecision.(policyNamesLocal{pI}) = struct('Node', strings(numUsers,1), ...
-        'Pending', strings(numUsers,1), 'Count', zeros(numUsers,1), 'Wait', zeros(numUsers,1), ...
-        'Prev', strings(numUsers,1), 'Stay', zeros(numUsers,1), ...
-        'Cause', strings(numUsers,1), 'Offset', zeros(numUsers,1), ...
-        'Attempt', strings(numUsers,1), 'AttemptOffset', zeros(numUsers,1), ...
-        'Oos', zeros(numUsers,1), 'Is', zeros(numUsers,1), 'T310', -ones(numUsers,1), ...
-        'LoadNode', strings(0,1), 'LoadRho', zeros(0,1), 'LoadAge', 0, ...
-        'SnNode', strings(numUsers,1), 'SnPending', strings(numUsers,1), ...
-        'SnCount', zeros(numUsers,1), 'SnWait', zeros(numUsers,1), ...
-        'SnOos', zeros(numUsers,1), 'SnIs', zeros(numUsers,1), 'SnT310', -ones(numUsers,1), ...
-        'SnCause', strings(numUsers,1));
-    if policyMlLocal(pI)
-        newDecision.(policyNamesLocal{pI}).GateFeat = nan(numUsers, nGateFeat);
-    end
+newDecision.(polName) = struct('Node', strings(numUsers,1), ...
+    'Pending', strings(numUsers,1), 'Count', zeros(numUsers,1), 'Wait', zeros(numUsers,1), ...
+    'Prev', strings(numUsers,1), 'Stay', zeros(numUsers,1), ...
+    'Cause', strings(numUsers,1), 'Attempt', strings(numUsers,1), ...
+    'Oos', zeros(numUsers,1), 'Is', zeros(numUsers,1), 'T310', -ones(numUsers,1), ...
+    'LoadNode', strings(0,1), 'LoadRho', zeros(0,1), 'LoadAge', 0, ...
+    'SnNode', strings(numUsers,1), 'SnPending', strings(numUsers,1), ...
+    'SnCount', zeros(numUsers,1), 'SnWait', zeros(numUsers,1), ...
+    'SnOos', zeros(numUsers,1), 'SnIs', zeros(numUsers,1), 'SnT310', -ones(numUsers,1), ...
+    'SnCause', strings(numUsers,1));
+if hasMl
+    newDecision.(polName).GateFeat = nan(numUsers, nGateFeat);
 end
 hasPrevDecision = ~isempty(prevDecision);
 
-% Μετρητές ανά πολιτική: HO, ping-pong, RLF, HOF, αναμονές ML (TR 36.839).
+% Μετρητές: HO, ping-pong, RLF, HOF, αναμονές ML (TR 36.839), διαδικασίες SN (TS 37.340).
 hoCount = struct();
-for pol = policyNamesLocal
-    hoCount.(pol{1}) = struct('TerrTerr', 0, 'TerrSat', 0, 'SatSat', 0, 'PingPong', 0, ...
-        'RlfTerr', 0, 'RlfSat', 0, 'HoFail', 0, 'Held', 0, ...
-        'SnAdd', 0, 'SnChange', 0, 'ScgFail', 0, 'SnRelease', 0);
-end
+hoCount.(polName) = struct('TerrTerr', 0, 'TerrSat', 0, 'SatSat', 0, 'PingPong', 0, ...
+    'RlfTerr', 0, 'RlfSat', 0, 'HoFail', 0, 'Held', 0, ...
+    'SnAdd', 0, 'SnChange', 0, 'ScgFail', 0, 'SnRelease', 0);
 bestDistanceVec     = nan(numUsers,1);
 bestPathLossVec     = nan(numUsers,1);
 bestSinrDbVec        = nan(numUsers,1);
@@ -223,14 +194,12 @@ throughputMbpsVec   = zeros(numUsers,1);
 bsUnavailReasonVec  = strings(numUsers,1);
 satUnavailReasonVec = strings(numUsers,1);
 
-% Αναθέσεις ανά πολιτική, μία στήλη ανά policyNamesLocal.
-polNodeMat = strings(numUsers,numPolLocal);
-polTypeMat = strings(numUsers,numPolLocal);
-polSinrMat = nan(numUsers,numPolLocal);
-% SN ανά πολιτική ("" χωρίς SN, μόνο στις MultiConn*).
-polSnNodeMat = strings(numUsers,numPolLocal);
-polSnTypeMat = strings(numUsers,numPolLocal);
-polSnSinrMat = nan(numUsers,numPolLocal);
+% MN και SN ανά χρήστη ("" χωρίς SN).
+polNodeVec   = strings(numUsers,1);
+polSinrVec   = nan(numUsers,1);
+polSnNodeVec = strings(numUsers,1);
+polSnTypeVec = strings(numUsers,1);
+polSnSinrVec = nan(numUsers,1);
 
 % Η διάδοση ορίζεται ανά site· τα κελιά ενός site διαφέρουν μόνο στο κέρδος κεραίας.
 pathLossMat       = nan(numUsers,numSites);
@@ -374,21 +343,6 @@ for k = actSat
 end
 cellNames = "BS" + string((1:numBs)');
 satNames  = "SAT-" + string((1:numSats)');
-% MLB: φόρτος από την αναφορά του προηγούμενου βήματος.
-nodeLoadAll = struct();
-prevNodeIdx = struct();
-if hasPrevDecision
-    allNodeNames = [cellNames; satNames];
-    for pI = find(policyMlbLocal)
-        polName = policyNamesLocal{pI};
-        ldAll = zeros(numBs + numSats, 1);
-        [tf, loc] = ismember(prevDecision.(polName).LoadNode, allNodeNames);
-        ldAll(loc(tf)) = prevDecision.(polName).LoadRho(tf);
-        nodeLoadAll.(polName) = ldAll;
-        [~, prevNodeIdx.(polName)] = ismember(prevDecision.(polName).Node, allNodeNames);
-    end
-end
-
 for u = 1:numUsers
     userBestSinr      = -Inf;
     userBestNode      = "";
@@ -607,7 +561,7 @@ for u = 1:numUsers
         userBestElevation = satElevRow(kBest);
     end
 
-    %% ===== Απόφαση ανά πολιτική (A3, RLF) =====
+    %% ===== Απόφαση MN και SN (A3, RLF) =====
     % Υποψήφιοι: τα κελιά εντός πεδίου ισχύος και οι ορατοί δορυφόροι.
     nCand = 0;
     nMax = numBs + numSats;
@@ -638,7 +592,6 @@ for u = 1:numUsers
             candElev(nCand) = satElevRow(k);
         end
     end
-    candIdx  = [find(isfinite(sinrDbMat(u,:)))'; numBs + find(isfinite(satSinrDbMat(u,:)))'];
     candNode = candNode(1:nCand); candType = candType(1:nCand);
     candSinr = candSinr(1:nCand); candDist = candDist(1:nCand);
     candSinrMeas = candSinrMeas(1:nCand);
@@ -647,201 +600,173 @@ for u = 1:numUsers
     isTerr = (candType == "Terrestrial");
     isSat  = (candType == "Satellite");
 
-    for pI = 1:numel(policyNamesLocal)
-        polName = policyNamesLocal{pI};
-        switch policyBaseLocal{pI}
-            case 'Actual',          keepMask = true(nCand,1);
-            case 'TerrestrialOnly', keepMask = isTerr;
-            otherwise,              keepMask = isSat;
-        end
+    keepMask = true(nCand,1);
 
-        pN = ""; pPrev = ""; pStay = 0;
-        st = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
-        if hasPrevDecision
-            pd = prevDecision.(polName);
-            pN = pd.Node(u);
-            pPrev = pd.Prev(u);
-            pStay = pd.Stay(u);
-            st = struct('Node', pN, 'Pending', pd.Pending(u), 'Count', pd.Count(u), ...
-                'Wait', pd.Wait(u), 'Oos', pd.Oos(u), 'Is', pd.Is(u), 'T310', pd.T310(u));
-        end
+    pN = ""; pPrev = ""; pStay = 0;
+    st = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
+    if hasPrevDecision
+        pd = prevDecision.(polName);
+        pN = pd.Node(u);
+        pPrev = pd.Prev(u);
+        pStay = pd.Stay(u);
+        st = struct('Node', pN, 'Pending', pd.Pending(u), 'Count', pd.Count(u), ...
+            'Wait', pd.Wait(u), 'Oos', pd.Oos(u), 'Is', pd.Is(u), 'T310', pd.T310(u));
+    end
 
-        % Μετατόπιση MLB κάθε υποψηφίου (0 για τον εξυπηρετούντα και χωρίς MLB).
-        candOffsetDb = zeros(nCand,1);
-        if policyMlbLocal(pI) && hasPrevDecision && pN ~= "" && pN ~= "None"
-            ldAll   = nodeLoadAll.(polName);
-            rhoServ = ldAll(prevNodeIdx.(polName)(u));
-            x = min(max(rhoServ - ldAll(candIdx), -1), 1);
-            candOffsetDb = quantizeQOffsetDb(mlbMaxOffsetDb * x);
-            candOffsetDb(candNode == pN) = 0;
-        end
+    % Με ML: δεδομένα για τα χαρακτηριστικά της απόφασης (mlGateDecision).
+    gateCtx = [];
+    if hasMl && hasPrevDecision
+        gateCtx = struct('Gate', mlGate, 'User', u, 'Step', histStep, ...
+            'W', histW, 'Lag', histLag, 'DtS', dtSecHys, 'NumUsers', numUsers, ...
+            'HistBs', histBs, 'HistSat', histSat, 'HistElev', histElev, ...
+            'FiltBs', filtSinrBsMat(u,:), 'FiltSat', filtSinrSatMat(u,:), ...
+            'Elev', satElevMat(u,:), 'Dist', cellRange3DMat(u,:), ...
+            'Prev', pPrev, 'Stay', pStay, 'PrevNodes', pd.Node, ...
+            'LoadNode', pd.LoadNode, 'LoadRho', pd.LoadRho);
+    end
 
-        % Πολιτική με ML: δεδομένα για τα χαρακτηριστικά της απόφασης (mlGateDecision).
-        gateCtx = [];
-        if policyMlLocal(pI) && hasPrevDecision
-            gateCtx = struct('Gate', mlGate, 'User', u, 'Step', histStep, ...
-                'W', histW, 'Lag', histLag, 'DtS', dtSecHys, 'NumUsers', numUsers, ...
-                'HistBs', histBs, 'HistSat', histSat, 'HistElev', histElev, ...
-                'FiltBs', filtSinrBsMat(u,:), 'FiltSat', filtSinrSatMat(u,:), ...
-                'Elev', satElevMat(u,:), 'Dist', cellRange3DMat(u,:), ...
-                'Prev', pPrev, 'Stay', pStay, 'PrevNodes', pd.Node, ...
-                'LoadNode', pd.LoadNode, 'LoadRho', pd.LoadRho);
-        end
+    [ci, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, ...
+        st, mob, gateCtx);
 
-        [ci, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, ...
-            st, mob, candOffsetDb, gateCtx);
-
-        % ci = 0: εκτός κάλυψης ή εξυπηρετών χωρίς SINR (T310).
-        selNode = st.Node;
-        if ci > 0
-            selType = candType(ci); selSinr = candSinr(ci);
-        elseif selNode == "None"
-            selType = "Outage"; selSinr = NaN;
+    % ci = 0: εκτός κάλυψης ή εξυπηρετών χωρίς SINR (T310).
+    selNode = st.Node;
+    if ci > 0
+        selType = candType(ci); selSinr = candSinr(ci);
+    elseif selNode == "None"
+        selType = "Outage"; selSinr = NaN;
+    else
+        selSinr = NaN;
+        if startsWith(selNode, "SAT")
+            selType = "Satellite";
         else
-            selSinr = NaN;
-            if startsWith(selNode, "SAT")
-                selType = "Satellite";
-            else
-                selType = "Terrestrial";
-            end
+            selType = "Terrestrial";
         end
-        newDecision.(polName).Node(u)    = selNode;
-        newDecision.(polName).Pending(u) = st.Pending;
-        newDecision.(polName).Count(u)   = st.Count;
-        newDecision.(polName).Wait(u)    = st.Wait;
-        newDecision.(polName).Oos(u)     = st.Oos;
-        newDecision.(polName).Is(u)      = st.Is;
-        newDecision.(polName).T310(u)    = st.T310;
-        newDecision.(polName).Cause(u)   = ev.Cause;
-        if ci > 0
-            newDecision.(polName).Offset(u) = candOffsetDb(ci);
+    end
+    newDecision.(polName).Node(u)    = selNode;
+    newDecision.(polName).Pending(u) = st.Pending;
+    newDecision.(polName).Count(u)   = st.Count;
+    newDecision.(polName).Wait(u)    = st.Wait;
+    newDecision.(polName).Oos(u)     = st.Oos;
+    newDecision.(polName).Is(u)      = st.Is;
+    newDecision.(polName).T310(u)    = st.T310;
+    newDecision.(polName).Cause(u)   = ev.Cause;
+    newDecision.(polName).Attempt(u) = ev.Target;
+    if ~isempty(ev.GateFeat)
+        newDecision.(polName).GateFeat(u,:) = ev.GateFeat;
+    end
+    hoCount.(polName).Held = hoCount.(polName).Held + ev.Held;
+    if ev.Rlf
+        if startsWith(pN, "SAT")
+            hoCount.(polName).RlfSat = hoCount.(polName).RlfSat + 1;
+        else
+            hoCount.(polName).RlfTerr = hoCount.(polName).RlfTerr + 1;
         end
-        if ev.Target ~= ""
-            newDecision.(polName).Attempt(u)       = ev.Target;
-            newDecision.(polName).AttemptOffset(u) = candOffsetDb(candNode == ev.Target);
-        end
-        if ~isempty(ev.GateFeat)
-            newDecision.(polName).GateFeat(u,:) = ev.GateFeat;
-        end
-        hoCount.(polName).Held = hoCount.(polName).Held + ev.Held;
-        if ev.Rlf
-            if startsWith(pN, "SAT")
-                hoCount.(polName).RlfSat = hoCount.(polName).RlfSat + 1;
-            else
-                hoCount.(polName).RlfTerr = hoCount.(polName).RlfTerr + 1;
-            end
-        end
-        hoCount.(polName).HoFail = hoCount.(polName).HoFail + ev.HoFail;
+    end
+    hoCount.(polName).HoFail = hoCount.(polName).HoFail + ev.HoFail;
 
-        % HO = επιτυχής A3 (TR 36.839 Ορισμός 6), όχι επανεγκατάσταση.
-        if ev.Cause == "HO"
-            fromSat = startsWith(pN, "SAT");
-            toSat   = startsWith(selNode, "SAT");
-            if ~fromSat && ~toSat
-                hoType = 'TerrTerr';
-            elseif fromSat && toSat
-                hoType = 'SatSat';
-            else
-                hoType = 'TerrSat';
-            end
-            hoCount.(polName).(hoType) = hoCount.(polName).(hoType) + 1;
-            % Ping-pong (TR 36.839 Ορισμός 5).
-            if selNode == pPrev && (pStay + 1) <= ppMaxStaySteps
-                hoCount.(polName).PingPong = hoCount.(polName).PingPong + 1;
-            end
-            newDecision.(polName).Prev(u) = pN;
-            newDecision.(polName).Stay(u) = 0;
-        elseif ev.Cause == "" && selNode ~= "None" && selNode == pN
-            newDecision.(polName).Prev(u) = pPrev;
-            newDecision.(polName).Stay(u) = pStay + 1;
+    % HO = επιτυχής A3 (TR 36.839 Ορισμός 6), όχι επανεγκατάσταση.
+    if ev.Cause == "HO"
+        fromSat = startsWith(pN, "SAT");
+        toSat   = startsWith(selNode, "SAT");
+        if ~fromSat && ~toSat
+            hoType = 'TerrTerr';
+        elseif fromSat && toSat
+            hoType = 'SatSat';
+        else
+            hoType = 'TerrSat';
         end
-        % Αλλιώς η παραμονή ξεκινά από την αρχή (TR 36.839 §5.2.2).
-
-        if strcmp(polName, 'Actual')
-            if selNode == "None"
-                % Εκτός κάλυψης: διαγνωστικά του καλύτερου υποψηφίου.
-                bestNodeVec(u)         = "None";
-                bestNodeTypeVec(u)     = "Outage";
-                bestDistanceVec(u)     = userBestDistance;
-                bestPathLossVec(u)     = userBestPathLoss;
-                bestSinrDbVec(u)       = userBestSinr;
-                bestElevationDegVec(u) = userBestElevation;
-            elseif ci > 0
-                % Ο κόμβος που εξυπηρετεί (όχι κατ' ανάγκη ο καλύτερος).
-                bestNodeVec(u)         = candNode(ci);
-                bestNodeTypeVec(u)     = candType(ci);
-                bestDistanceVec(u)     = candDist(ci);
-                bestPathLossVec(u)     = candPl(ci);
-                bestSinrDbVec(u)       = candSinr(ci);
-                bestElevationDegVec(u) = candElev(ci);
-            else
-                bestNodeVec(u)         = selNode;
-                bestNodeTypeVec(u)     = selType;
-                bestDistanceVec(u)     = NaN;
-                bestPathLossVec(u)     = NaN;
-                bestSinrDbVec(u)       = NaN;
-                bestElevationDegVec(u) = NaN;
-            end
+        hoCount.(polName).(hoType) = hoCount.(polName).(hoType) + 1;
+        % Ping-pong (TR 36.839 Ορισμός 5).
+        if selNode == pPrev && (pStay + 1) <= ppMaxStaySteps
+            hoCount.(polName).PingPong = hoCount.(polName).PingPong + 1;
         end
-        polNodeMat(u,pI) = selNode;
-        polTypeMat(u,pI) = selType;
-        polSinrMat(u,pI) = selSinr;
+        newDecision.(polName).Prev(u) = pN;
+        newDecision.(polName).Stay(u) = 0;
+    elseif ev.Cause == "" && selNode ~= "None" && selNode == pN
+        newDecision.(polName).Prev(u) = pPrev;
+        newDecision.(polName).Stay(u) = pStay + 1;
+    end
+    % Αλλιώς η παραμονή ξεκινά από την αρχή (TR 36.839 §5.2.2).
 
-        % ---- SN (PSCell) της πολυσυνδεσιμότητας (TS 37.340 §10.2, §10.4, §10.5) ----
-        if policyMcLocal(pI)
+    % Ο MN (όχι κατ' ανάγκη ο καλύτερος κόμβος).
+    if selNode == "None"
+        % Εκτός κάλυψης: διαγνωστικά του καλύτερου υποψηφίου.
+        bestNodeVec(u)         = "None";
+        bestNodeTypeVec(u)     = "Outage";
+        bestDistanceVec(u)     = userBestDistance;
+        bestPathLossVec(u)     = userBestPathLoss;
+        bestSinrDbVec(u)       = userBestSinr;
+        bestElevationDegVec(u) = userBestElevation;
+    elseif ci > 0
+        bestNodeVec(u)         = candNode(ci);
+        bestNodeTypeVec(u)     = candType(ci);
+        bestDistanceVec(u)     = candDist(ci);
+        bestPathLossVec(u)     = candPl(ci);
+        bestSinrDbVec(u)       = candSinr(ci);
+        bestElevationDegVec(u) = candElev(ci);
+    else
+        bestNodeVec(u)         = selNode;
+        bestNodeTypeVec(u)     = selType;
+        bestDistanceVec(u)     = NaN;
+        bestPathLossVec(u)     = NaN;
+        bestSinrDbVec(u)       = NaN;
+        bestElevationDegVec(u) = NaN;
+    end
+    polNodeVec(u) = selNode;
+    polSinrVec(u) = selSinr;
+
+    % ---- SN (PSCell) της πολυσυνδεσιμότητας (TS 37.340 §10.2, §10.4, §10.5) ----
+    stS = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
+    if hasPrevDecision
+        stS = struct('Node', pd.SnNode(u), 'Pending', pd.SnPending(u), ...
+            'Count', pd.SnCount(u), 'Wait', pd.SnWait(u), 'Oos', pd.SnOos(u), ...
+            'Is', pd.SnIs(u), 'T310', pd.SnT310(u));
+    end
+    hadSn = stS.Node ~= "" && stS.Node ~= "None";
+    ciS = 0; evS = struct('Cause', "", 'Rlf', false);
+    if selNode == "" || selNode == "None"
+        % Χωρίς MN δεν υπάρχει SN (MR-DC, TS 37.340 §4.1).
+        hoCount.(polName).SnRelease = hoCount.(polName).SnRelease + hadSn;
+        stS = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
+    else
+        mnSat = startsWith(selNode, "SAT");
+        if hadSn && startsWith(stS.Node, "SAT") == mnSat
+            % Ο MN πέρασε στο στρώμα του SN: αποδέσμευση του SN (§10.4).
+            hoCount.(polName).SnRelease = hoCount.(polName).SnRelease + 1;
             stS = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
-            if hasPrevDecision
-                stS = struct('Node', pd.SnNode(u), 'Pending', pd.SnPending(u), ...
-                    'Count', pd.SnCount(u), 'Wait', pd.SnWait(u), 'Oos', pd.SnOos(u), ...
-                    'Is', pd.SnIs(u), 'T310', pd.SnT310(u));
-            end
-            hadSn = stS.Node ~= "" && stS.Node ~= "None";
-            ciS = 0; evS = struct('Cause', "", 'Rlf', false);
-            if selNode == "" || selNode == "None"
-                % Χωρίς MN δεν υπάρχει SN (MR-DC, TS 37.340 §4.1).
-                hoCount.(polName).SnRelease = hoCount.(polName).SnRelease + hadSn;
-                stS = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
-            else
-                mnSat = startsWith(selNode, "SAT");
-                if hadSn && startsWith(stS.Node, "SAT") == mnSat
-                    % Ο MN πέρασε στο στρώμα του SN: αποδέσμευση του SN (§10.4).
-                    hoCount.(polName).SnRelease = hoCount.(polName).SnRelease + 1;
-                    stS = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
-                    hadSn = false;
-                end
-                if mnSat
-                    snMask = isTerr;
-                else
-                    snMask = isSat;
-                end
-                % Προσθήκη (§10.2): ο καλύτερος χρησιμοποιήσιμος (>= MCS 0)· αλλαγή (§10.5):
-                % A3 με τις ίδιες τιμές (SpCell = PCell ή PSCell, TS 38.331 §5.5.4.4)·
-                % αποτυχία SCG: RLF του PSCell (TS 38.331 §5.3.10).
-                [ciS, stS, evS] = mobilityStep(candNode, candSinr, candSinrMeas, snMask, ...
-                    stS, mob, zeros(nCand,1), []);
-                hoCount.(polName).SnChange = hoCount.(polName).SnChange + (evS.Cause == "HO");
-                hoCount.(polName).ScgFail  = hoCount.(polName).ScgFail + evS.Rlf;
-                hoCount.(polName).SnAdd    = hoCount.(polName).SnAdd + ...
-                    (~hadSn && stS.Node ~= "" && stS.Node ~= "None");
-            end
-            newDecision.(polName).SnNode(u)    = stS.Node;
-            newDecision.(polName).SnPending(u) = stS.Pending;
-            newDecision.(polName).SnCount(u)   = stS.Count;
-            newDecision.(polName).SnWait(u)    = stS.Wait;
-            newDecision.(polName).SnOos(u)     = stS.Oos;
-            newDecision.(polName).SnIs(u)      = stS.Is;
-            newDecision.(polName).SnT310(u)    = stS.T310;
-            newDecision.(polName).SnCause(u)   = evS.Cause;
-            if ciS > 0
-                polSnNodeMat(u,pI) = stS.Node;
-                polSnTypeMat(u,pI) = candType(ciS);
-                polSnSinrMat(u,pI) = candSinr(ciS);
-            elseif stS.Node ~= "" && stS.Node ~= "None"
-                % SN χωρίς μέτρηση (T310 σε εξέλιξη): κανένας ρυθμός από αυτόν.
-                polSnNodeMat(u,pI) = stS.Node;
-                polSnTypeMat(u,pI) = ternaryStr(startsWith(stS.Node, "SAT"), "Satellite", "Terrestrial");
-            end
+            hadSn = false;
         end
+        if mnSat
+            snMask = isTerr;
+        else
+            snMask = isSat;
+        end
+        % Προσθήκη (§10.2): ο καλύτερος χρησιμοποιήσιμος (>= MCS 0)· αλλαγή (§10.5):
+        % A3 με τις ίδιες τιμές (SpCell = PCell ή PSCell, TS 38.331 §5.5.4.4)·
+        % αποτυχία SCG: RLF του PSCell (TS 38.331 §5.3.10).
+        [ciS, stS, evS] = mobilityStep(candNode, candSinr, candSinrMeas, snMask, ...
+            stS, mob, []);
+        hoCount.(polName).SnChange = hoCount.(polName).SnChange + (evS.Cause == "HO");
+        hoCount.(polName).ScgFail  = hoCount.(polName).ScgFail + evS.Rlf;
+        hoCount.(polName).SnAdd    = hoCount.(polName).SnAdd + ...
+            (~hadSn && stS.Node ~= "" && stS.Node ~= "None");
+    end
+    newDecision.(polName).SnNode(u)    = stS.Node;
+    newDecision.(polName).SnPending(u) = stS.Pending;
+    newDecision.(polName).SnCount(u)   = stS.Count;
+    newDecision.(polName).SnWait(u)    = stS.Wait;
+    newDecision.(polName).SnOos(u)     = stS.Oos;
+    newDecision.(polName).SnIs(u)      = stS.Is;
+    newDecision.(polName).SnT310(u)    = stS.T310;
+    newDecision.(polName).SnCause(u)   = evS.Cause;
+    if ciS > 0
+        polSnNodeVec(u) = stS.Node;
+        polSnTypeVec(u) = candType(ciS);
+        polSnSinrVec(u) = candSinr(ciS);
+    elseif stS.Node ~= "" && stS.Node ~= "None"
+        % SN χωρίς μέτρηση (T310 σε εξέλιξη): κανένας ρυθμός από αυτόν.
+        polSnNodeVec(u) = stS.Node;
+        polSnTypeVec(u) = ternaryStr(startsWith(stS.Node, "SAT"), "Satellite", "Terrestrial");
     end
 end
 
@@ -851,33 +776,19 @@ alloc = struct('BW_bs', BW_bs, 'pOutPerChainW', pOutPerChainW, ...
                'targetNormalizedSe', targetNormalizedSe, 'numBs', numBs, ...
                'maxSe', 5.5547, 'minUsableDb', minUsableSinrDb);
 
+% Ρυθμός ανά χρήστη = MN + SN (split bearer, TS 37.340 §4.2.2).
 [capacityMbpsVec, throughputMbpsVec, serviceStateVec, nodePowerWattsVec, ...
  energyPerBitUJVec, networkEnergy] = allocateAndTally(bestNodeVec, ...
-    bestNodeTypeVec, bestSinrDbVec, simParameters, satParameters, alloc);
+    bestNodeTypeVec, bestSinrDbVec, simParameters, satParameters, alloc, ...
+    polSnNodeVec, polSnTypeVec, polSnSinrVec);
 
-%% ------------------ KPIs ανά πολιτική (ίδιο κανάλι) ------------------
-% Κατανομή πόρων ξανά ανά πολιτική.
+%% ------------------ KPIs του βήματος ------------------
 spectrumTerrMHz = BW_bs/1e6;
 satVisible = any(isfinite(satSinrDbMat), 1)';
 spectrumSatMHz = numel(unique(satSubBand(satVisible))) * satParameters.Bandwidth/1e6;
-
 policyKpis = struct();
-policyKpis.Actual = policySummary(capacityMbpsVec, throughputMbpsVec, networkEnergy, numUsers, ...
-    spectrumTerrMHz + spectrumSatMHz, hoCount.Actual, dtSecHys);
-
-for pI = 2:numPolLocal
-    polName = policyNamesLocal{pI};
-    switch policyBaseLocal{pI}
-        case 'Actual',          specMHz = spectrumTerrMHz + spectrumSatMHz;
-        case 'TerrestrialOnly', specMHz = spectrumTerrMHz;
-        otherwise,              specMHz = spectrumSatMHz;
-    end
-    [capP, thrP, ~, ~, ~, netP] = allocateAndTally(polNodeMat(:,pI), polTypeMat(:,pI), ...
-        polSinrMat(:,pI), simParameters, satParameters, alloc, ...
-        polSnNodeMat(:,pI), polSnTypeMat(:,pI), polSnSinrMat(:,pI));
-    policyKpis.(polName) = policySummary(capP, thrP, netP, numUsers, specMHz, ...
-        hoCount.(polName), dtSecHys);
-end
+policyKpis.(polName) = policySummary(capacityMbpsVec, throughputMbpsVec, networkEnergy, numUsers, ...
+    spectrumTerrMHz + spectrumSatMHz, hoCount.(polName), dtSecHys);
 
 % Περιοδική αναφορά φόρτου (TS 38.423 §9.1.3.18).
 if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'LoadReportPeriodMs')
@@ -885,20 +796,17 @@ if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'LoadRe
 else
     nLoadRep = 1;
 end
-for pI = 1:numPolLocal
-    polName = policyNamesLocal{pI};
-    if hasPrevDecision && isfield(prevDecision.(polName), 'LoadAge') && ...
-            prevDecision.(polName).LoadAge + 1 < nLoadRep
-        newDecision.(polName).LoadNode = prevDecision.(polName).LoadNode;
-        newDecision.(polName).LoadRho  = prevDecision.(polName).LoadRho;
-        newDecision.(polName).LoadAge  = prevDecision.(polName).LoadAge + 1;
-    else
-        [ldNode, ldRho] = virtualLoad(polNodeMat(:,pI), polSinrMat(:,pI), ...
-            targetNormalizedSe, alloc.maxSe, minUsableSinrDb);
-        newDecision.(polName).LoadNode = ldNode;
-        newDecision.(polName).LoadRho  = ldRho;
-        newDecision.(polName).LoadAge  = 0;
-    end
+if hasPrevDecision && isfield(prevDecision.(polName), 'LoadAge') && ...
+        prevDecision.(polName).LoadAge + 1 < nLoadRep
+    newDecision.(polName).LoadNode = prevDecision.(polName).LoadNode;
+    newDecision.(polName).LoadRho  = prevDecision.(polName).LoadRho;
+    newDecision.(polName).LoadAge  = prevDecision.(polName).LoadAge + 1;
+else
+    [ldNode, ldRho] = virtualLoad(polNodeVec, polSinrVec, ...
+        targetNormalizedSe, alloc.maxSe, minUsableSinrDb);
+    newDecision.(polName).LoadNode = ldNode;
+    newDecision.(polName).LoadRho  = ldRho;
+    newDecision.(polName).LoadAge  = 0;
 end
 
 %% ------------------ Κατάσταση καναλιού για το επόμενο βήμα ------------------
@@ -928,8 +836,8 @@ newChannelState.BsDist_m        = cellRange3DMat;
 
 end
 
-function [chosenIdx, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, st, P, candOffsetDb, gateCtx)
-% Ένα βήμα κινητικότητας (χρήστης, πολιτική): RLF (TS 38.331 §5.3.10), A3
+function [chosenIdx, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, st, P, gateCtx)
+% Ένα βήμα κινητικότητας (χρήστης, MN ή SN): RLF (TS 38.331 §5.3.10), A3
 % (§5.5.4.4), αποτυχία HO (TR 36.839 Ορ. 3), επανεγκατάσταση (§5.3.7), ML.
 % candSinr: πραγματικό SINR· candSinrMeas: φιλτραρισμένο (A3).
 ev = struct('Cause', "", 'Rlf', false, 'HoFail', false, 'Held', false, 'GateFeat', [], ...
@@ -980,10 +888,10 @@ end
 
 % ---- A3 ----
 chosenIdx = iPrev;
-masked = candSinrMeas + candOffsetDb;
+masked = candSinrMeas;
 masked(~valid) = -Inf;
 if iPrev > 0
-    masked(iPrev) = candSinrMeas(iPrev);   % η μετατόπιση του ίδιου είναι 0
+    masked(iPrev) = candSinrMeas(iPrev);
     mServ = candSinrMeas(iPrev);
 else
     mServ = -Inf;
@@ -1012,7 +920,7 @@ end
 
 % ---- Απόφαση του σταθμού ----
 if ~isempty(gateCtx)
-    [holdHo, ev.GateFeat] = mlGateDecision(gateCtx, candNode, iBest, candOffsetDb, pN);
+    [holdHo, ev.GateFeat] = mlGateDecision(gateCtx, candNode, iBest, pN);
     if holdHo
         ev.Held = true;
         st.Wait = P.NReport;
@@ -1054,7 +962,7 @@ m(~usable) = -Inf;
 st.Node = candNode(chosenIdx);
 end
 
-function [holdHo, feat] = mlGateDecision(g, candNode, iBest, candOffsetDb, servNode)
+function [holdHo, feat] = mlGateDecision(g, candNode, iBest, servNode)
 % Απόφαση σταθμού: P(ping-pong) από το μοντέλο, αναμονή αν > κατώφλι.
 tgtNode = candNode(iBest);
 [satF, idxF] = gateNodeIndex(servNode);
@@ -1068,8 +976,7 @@ feat = handoverFeatures(struct('SinrFrom', mF, 'SinrTo', mT, ...
     'DistFrom', gateGeom(g.Dist, ~satF, idxF), 'DistTo', gateGeom(g.Dist, ~satT, idxT), ...
     'LoadFrom', sum(g.LoadRho(g.LoadNode == servNode)), ...
     'LoadTo', sum(g.LoadRho(g.LoadNode == tgtNode)), ...
-    'UsersOnFrom', sum(g.PrevNodes == servNode), 'UsersOnTo', sum(g.PrevNodes == tgtNode), ...
-    'MlbOffset', candOffsetDb(iBest)));
+    'UsersOnFrom', sum(g.PrevNodes == servNode), 'UsersOnTo', sum(g.PrevNodes == tgtNode)));
 x = [feat, satF, satT];
 % Ακολουθία των 2 s πριν από την απόφαση, παλαιότερο -> τρέχον βήμα.
 seq = nan(g.W, 4);
@@ -1247,13 +1154,6 @@ end
 
 function s = ternaryStr(cond, a, b)
 if cond, s = a; else, s = b; end
-end
-
-function q = quantizeQOffsetDb(offsetDb)
-% Πλησιέστερη τιμή του Q-OffsetRange (TS 38.331), συμμετρικά.
-levels = [0:6, 8:2:24];
-[~, k] = min(abs(levels - abs(offsetDb(:))), [], 2);
-q = reshape(sign(offsetDb(:)) .* levels(k)', size(offsetDb));
 end
 
 function [nodes, rho] = virtualLoad(nodeVec, sinrDbVec, targetNormalizedSe, maxSe, minUsableDb)

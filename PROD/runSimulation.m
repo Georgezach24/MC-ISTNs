@@ -2,7 +2,8 @@ function [chunkTable, summary] = runSimulation(opts)
 %RUNSIMULATION Προσομοίωση ISTN (επίγειο UMa + LEO).
 %   Μία συνεχής εκτέλεση simDurationS με numUsers χρήστες που κινούνται χωρίς
 %   διακοπή (100 000 s, 50 UE: Aggarwal et al., ICSigSys 2026). Αποτελέσματα:
-%   μέσος όρος σε όλη την εκτέλεση. Βήμα 0.2 s. Ίδιο κανάλι σε όλες τις πολιτικές.
+%   μέσος όρος σε όλη την εκτέλεση. Βήμα 0.2 s. Μία διαμόρφωση: πολυσυνδεσιμότητα
+%   MR-DC (TS 37.340), με απόφαση ML όταν υπάρχει μοντέλο.
 %   Χρήστες 3 km/h, τυχαία κατεύθυνση (M.2412-0 §8.4), wrap-around (TR 38.901).
 %   Δορυφόροι: αστερισμός αναφοράς Walker-Delta (TR 38.821 §6.1.4.2 Option-1).
 %
@@ -42,9 +43,8 @@ def = struct( ...
     'bsRings',       2, ...      % δακτύλιοι εξαγωνικού πλέγματος: 2 -> 19 σταθμοί (TR 38.901 Πίν. 7.2-1)
     'bsIsdM',        500, ...    % m, απόσταση σταθμών (TR 38.901 Πίν. 7.8-1, UMa)
     'satFreqReuse',  1, ...      % TR 38.821 Πίν. 6.1.1.1-5: Option 1 = 1, Option 2 = 3
-    'mlbReportPeriodMs', 1000, ...% ms, Reporting Periodicity της αναφοράς φόρτου (TS 38.423 §9.1.3.18)
-    'mlbMaxOffsetDb', 6, ...     % dB ανά μονάδα διαφοράς φόρτου (Nasri & Altman: HMmax - f(0) = 12 - 6)
-    'mlGatePath', fullfile(thisDir, '..', 'Model', 'results_handover_lstm', 'handover_lstm.mat'), ... % μοντέλο ML (LSTM)· χωρίς αρχείο = χωρίς τις πολιτικές *ML
+    'loadReportPeriodMs', 1000, ...% ms, Reporting Periodicity της αναφοράς φόρτου (TS 38.423 §9.1.3.18)
+    'mlGatePath', fullfile(thisDir, '..', 'Model', 'results_handover_lstm', 'handover_lstm.mat'), ... % μοντέλο ML (LSTM)· χωρίς αρχείο = χωρίς ML
     'mlReportIntervalMs', 240, ...% ms, reportInterval (TS 38.331 ReportConfigNR)
     'wrapAround',    true, ...   % wrap-around του πλέγματος (TR 38.901)· απαραίτητο στη συνεχή εκτέλεση
     'bsSectors',     3, ...      % τομείς ανά site: 3 (TR 38.901 Πίν. 7.8-1) ή 1
@@ -237,9 +237,8 @@ simParameters.SoftLos = opts.softLosState;
 % RLF (TS 38.331 §5.3.10, τιμές TR 36.839 Πίν. 5.2.1.3.1).
 simParameters.Mobility.Rlf = struct('QoutDb', opts.rlfQoutDb, 'QinDb', opts.rlfQinDb, ...
     'T310Ms', opts.rlfT310Ms, 'N310', opts.rlfN310, 'N311', opts.rlfN311);
-% MLB (TS 38.300 §15.5.1), πολιτικές *MLB: Ocn = MlbMaxOffsetDb x διαφορά φόρτου.
-simParameters.Mobility.MlbMaxOffsetDb  = opts.mlbMaxOffsetDb;
-simParameters.Mobility.LoadReportPeriodMs = opts.mlbReportPeriodMs;
+% Αναφορά φόρτου (TS 38.423 §9.1.3.18): χαρακτηριστικά φόρτου της απόφασης ML.
+simParameters.Mobility.LoadReportPeriodMs = opts.loadReportPeriodMs;
 % Απόφαση HO με ML (TS 38.300 §9.2.3.2.1, TR 37.817 §5.3)· θέλει αρχείο μοντέλου.
 mlGateInfo = struct();
 simParameters.Mobility.MlGate = [];
@@ -356,13 +355,9 @@ end
 kpiNames = {'MeanCapacity_Mbps','MeanSinr_dB','FracServed','FracSatellite','MeanBitPerJouleRf'};
 numKpi = numel(kpiNames);
 
-%% ------------------ Πολιτικές ------------------
-% Όλες στο ίδιο κανάλι. *MLB: με MLB, *ML: με ML.
-policyNames   = {'Actual','TerrestrialOnly','SatelliteOnly','ActualMLB','TerrestrialOnlyMLB', ...
-                 'MultiConn'};
-if hasMlGate
-    policyNames = [policyNames, {'ActualML','ActualMLBML','MultiConnML'}];
-end
+%% ------------------ Διαμόρφωση ------------------
+% Μία: πολυσυνδεσιμότητα MR-DC (TS 37.340)· με μοντέλο, η απόφαση HO του MN περνά από το ML.
+policyNames   = {'MultiConn'};
 policyMetrics = {'MeanCapacity_Mbps','TotalRate_Mbps','FracServed', ...
                  'FracBelowTarget','FracOutage','BitPerJouleRf','Spectrum_MHz', ...
                  'HoRate_perUserMin','HoRateTerrTerr_perUserMin', ...
@@ -385,11 +380,8 @@ numChunks  = ceil(numSteps/chunkSteps);
 numUsers   = opts.numUsers;
 stepM      = ueSpeedMps * opts.dtSeconds;
 
-% Καταγραφή handovers· εκπαίδευση μόνο από Actual/ActualMLB.
-hoLogPolicies = {'Actual','ActualMLB','MultiConn'};
-if hasMlGate
-    hoLogPolicies = [hoLogPolicies, {'ActualML','ActualMLBML','MultiConnML'}];
-end
+% Καταγραφή των handovers του MN (εκπαίδευση του LSTM).
+hoLogPolicies = policyNames;
 % Ιστορικό μέτρησης 2 s (δείγματα t, t-1 s, t-2 s· Aggarwal et al.).
 hoHistW = 2*round(1/opts.dtSeconds) + 1;
 
@@ -522,7 +514,7 @@ while s <= numSteps
             [EV, openEv] = addHandoverEvents(EV, openEv, evNum, evStr, evSeq, s);
         end
 
-        % --- Δείκτες πολιτικών του βήματος ---
+        % --- Δείκτες του βήματος ---
         for pI = 1:numPolicy
             ps = policyKpis.(policyNames{pI});
             for mI = 1:numPolicyMetric
@@ -540,8 +532,9 @@ while s <= numSteps
         nodeLoadVec = nodeCount(nodeGrp(:));
         nodeLoadVec(bestNodeTypeVec == "Outage") = 0;
 
+        snVec = decisionState.(policyNames{1}).SnNode;
         validateOutputs(bestNodeTypeVec, capacityMbpsVec, throughputMbpsVec, ...
-            nodeLoadVec, bestSinrDbVec, s);
+            nodeLoadVec, bestSinrDbVec, snVec ~= "" & snVec ~= "None", s);
 
         % --- Κατάσταση ζεύξης και κόστος διακοπής (TR 38.821 §7.3.2.1.1) ---
         linkStateVec      = repmat("Stable", numUsers, 1);
@@ -648,18 +641,17 @@ while s <= numSteps
     clear ckpt;
 end
 
-%% ------------------ Μέσοι όροι της εκτέλεσης ανά πολιτική ------------------
+%% ------------------ Μέσοι όροι της εκτέλεσης ------------------
 polMean = acc.polSum ./ max(acc.polCnt, 1) + 0./(acc.polCnt > 0);   % NaN χωρίς τιμές
 [polMean3, policyMetricsAll] = addDerivedMetrics(reshape(polMean, 1, numPolicy, numPolicyMetric), policyMetrics);
 polMean = reshape(polMean3, numPolicy, []);
 [chunkPolAll, ~] = addDerivedMetrics(chunkPol, policyMetrics);
 policyMetrics = policyMetricsAll;
-numPolicyMetric = numel(policyMetrics);
 
 policyTable = array2table(polMean, 'VariableNames', policyMetrics);
 policyTable = addvars(policyTable, string(policyNames(:)), 'Before', 1, 'NewVariableNames', {'Policy'});
 
-% Εξέλιξη ανά τμήμα (ChunkID x πολιτική), για τα γραφήματα χρονικής εξέλιξης.
+% Εξέλιξη ανά τμήμα (ChunkID), για τα γραφήματα χρονικής εξέλιξης.
 cId  = repelem((1:numChunks)', numPolicy, 1);
 cEnd = min(cId*chunkSteps, numSteps)*opts.dtSeconds;
 cPol = repmat(string(policyNames(:)), numChunks, 1);
@@ -668,60 +660,23 @@ chunkTable = array2table(cVal, 'VariableNames', policyMetrics);
 chunkTable = addvars(chunkTable, cId, cEnd, cPol, 'Before', 1, ...
     'NewVariableNames', {'ChunkID','ChunkEnd_s','Policy'});
 
-% Συγκρίσεις (πολιτική, βάση): διαφορά των μέσων όρων της εκτέλεσης.
-compNames = {'Actual','TerrestrialOnly'; 'Actual','SatelliteOnly'; ...
-             'ActualMLB','Actual'; 'TerrestrialOnlyMLB','TerrestrialOnly'; ...
-             'ActualMLB','TerrestrialOnlyMLB'; ...
-             'MultiConn','Actual'; 'MultiConn','TerrestrialOnly'; 'MultiConn','SatelliteOnly'};
-if hasMlGate
-    compNames = [compNames; {'ActualML','Actual'; 'ActualMLBML','ActualMLB'; ...
-                             'ActualMLBML','Actual'; 'MultiConnML','MultiConn'}];
-end
-nComp = size(compNames,1);
-nRow  = nComp*numPolicyMetric;
-pairPolicy = strings(nRow,1); pairBaseline = strings(nRow,1); pairMetric = strings(nRow,1);
-pairPolMean = nan(nRow,1); pairBaseMean = nan(nRow,1); pairDiff = nan(nRow,1); pairRelPct = nan(nRow,1);
-q = 0;
-for c = 1:nComp
-    iP = find(strcmp(policyNames, compNames{c,1}), 1);
-    iB = find(strcmp(policyNames, compNames{c,2}), 1);
-    for mI = 1:numPolicyMetric
-        q = q + 1;
-        pairPolicy(q)   = compNames{c,1};
-        pairBaseline(q) = compNames{c,2};
-        pairMetric(q)   = policyMetrics{mI};
-        pairPolMean(q)  = polMean(iP,mI);
-        pairBaseMean(q) = polMean(iB,mI);
-        pairDiff(q)     = polMean(iP,mI) - polMean(iB,mI);
-        if abs(pairBaseMean(q)) > eps
-            pairRelPct(q) = 100*pairDiff(q)/abs(pairBaseMean(q));
-        end
-    end
-end
-pairedTable = table(pairPolicy, pairBaseline, pairMetric, pairPolMean, pairBaseMean, ...
-    pairDiff, pairRelPct, 'VariableNames', ...
-    {'Policy','Baseline','Metric','PolicyMean','BaselineMean','MeanDiff','RelDiffPct'});
-
 simulatedTimeS = numSteps*opts.dtSeconds;
-fprintf('\n  Policies on the same channel (mean over the whole run, %.0f s, %d UEs)\n', ...
-    simulatedTimeS, numUsers);
+mcTxt = 'Multi-connectivity (MR-DC)';
+if hasMlGate
+    mcTxt = [mcTxt ' + ML'];
+end
+fprintf('\n  %s: mean over the whole run (%.0f s, %d UEs)\n', mcTxt, simulatedTimeS, numUsers);
 iHo      = find(strcmp(policyMetrics, 'HoRate_perUserMin'), 1);
 iPpFrac  = find(strcmp(policyMetrics, 'PingPongFrac'), 1);
 iRlf     = find(strcmp(policyMetrics, 'RlfRate_perUserMin'), 1);
 iHofFrac = find(strcmp(policyMetrics, 'HoFailFrac'), 1);
 iSatFrac = find(strcmp(policyMetrics, 'FracSatellite'), 1);
-fprintf('    %-18s %12s %12s %12s %10s %14s %10s %14s %10s\n', 'Policy', 'Thr. [Mbps]', 'SE target', 'No link', ...
+fprintf('    %-18s %12s %12s %12s %10s %14s %10s %14s %10s\n', 'Configuration', 'Thr. [Mbps]', 'SE target', 'No link', ...
     'On NTN', 'HO/UE/min', 'Ping-pong', 'RLF/UE/min', 'HOF ratio');
 for pI = 1:numPolicy
     fprintf('    %-18s %12.2f %11.1f%% %11.2f%% %9.1f%% %14.3f %9.1f%% %14.3f %9.1f%%\n', policyNames{pI}, ...
         polMean(pI,2), 100*polMean(pI,3), 100*polMean(pI,5), 100*polMean(pI,iSatFrac), ...
         polMean(pI,iHo), 100*polMean(pI,iPpFrac), polMean(pI,iRlf), 100*polMean(pI,iHofFrac));
-end
-fprintf('\n    Differences of the run means (policy minus baseline):\n');
-for q = 1:height(pairedTable)
-    fprintf('    %-18s - %-18s %-26s %+10.4f (%+6.1f%%)\n', pairedTable.Policy(q), ...
-        pairedTable.Baseline(q), pairedTable.Metric(q), pairedTable.MeanDiff(q), ...
-        pairedTable.RelDiffPct(q));
 end
 fprintf('\n');
 if hasMlGate
@@ -763,7 +718,7 @@ end
 % Αποτελέσματα + plotInfo για την plotResults· το dataset μόνο με SHA-256.
 plotInfo = struct('simDurationS', simulatedTimeS, 'numUsers', numUsers, 'chunkS', opts.chunkS, ...
     'walker', [opts.walkerT opts.walkerP opts.walkerF], 'kpiNames', {kpiNames}, ...
-    'mlbMaxOffsetDb', opts.mlbMaxOffsetDb, 'pingPongMtsS', opts.pingPongMtsS, ...
+    'pingPongMtsS', opts.pingPongMtsS, 'mlActive', hasMlGate, ...
     'rlfQoutDb', opts.rlfQoutDb, 'rlfQinDb', opts.rlfQinDb, 'rlfT310Ms', opts.rlfT310Ms, ...
     'hysteresisDb', opts.hysteresisDb, 'timeToTriggerMs', opts.timeToTriggerMs, ...
     'gate', [], 'mlReportIntervalMs', opts.mlReportIntervalMs, ...
@@ -778,7 +733,7 @@ if hasMlGate
     plotInfo.gate = struct('Type', gType, 'NumTrees', mlGateInfo.NumTrees, 'Hidden', gHidden, ...
         'Threshold', mlGateInfo.Threshold);
 end
-save(resultsMat, 'refChunkTable', 'chunkTable', 'policyTable', 'pairedTable', 'summary', 'plotInfo');
+save(resultsMat, 'refChunkTable', 'chunkTable', 'policyTable', 'summary', 'plotInfo');
 fprintf('\n');
 outFiles = [{resultsMat}, plotResults(resultsMat, opts.outputDir)];
 
@@ -819,7 +774,7 @@ runParams.timeToTrigger_ms = opts.timeToTriggerMs;
 runParams.pingPongMts_s    = opts.pingPongMtsS;
 runParams.pingPongMaxStay_s = max(1, ceil(opts.pingPongMtsS/opts.dtSeconds - 1e-9) - 1)*opts.dtSeconds;
 runParams.softLosState = opts.softLosState;
-runParams.mlbReportPeriod_ms = opts.mlbReportPeriodMs;
+runParams.loadReportPeriod_ms = opts.loadReportPeriodMs;
 runParams.rlf = struct('Qout_dB', opts.rlfQoutDb, 'Qin_dB', opts.rlfQinDb, ...
     'T310_ms', opts.rlfT310Ms, 'N310', opts.rlfN310, 'N311', opts.rlfN311, ...
     'T310_steps', max(1, ceil(opts.rlfT310Ms/(opts.dtSeconds*1000))), ...
@@ -835,7 +790,7 @@ runParams.measPeriod_ms    = opts.measPeriodMs;
 runParams.mlGate           = mlGateInfo;
 runParams.mlReportInterval_ms = opts.mlReportIntervalMs;
 runParams.mlGateChecks     = gateChecksRun;
-runParams.policies         = strjoin(policyNames, ', ');
+runParams.configuration    = [strjoin(policyNames, ', '), ternary(hasMlGate, ' + ML', '')];
 runParams.policyMetrics    = strjoin(policyMetrics, ', ');
 runParams.rngSeed          = opts.rngSeed;
 runParams.rngScheme        = 'rng(rngSeed, twister) once at t = 0; the generator state is saved in every checkpoint';
@@ -960,8 +915,7 @@ for pI = 1:numel(pols)
             'ElevFrom', histElev(H, W, s, 0, u, f), 'ElevTo', histElev(H, W, s, 0, u, g), ...
             'DistFrom', bsDist(H, u, f), 'DistTo', bsDist(H, u, g), ...
             'LoadFrom', sum(ldRho(ldNode == f)), 'LoadTo', sum(ldRho(ldNode == g)), ...
-            'UsersOnFrom', sum(pN == f), 'UsersOnTo', sum(pN == g), ...
-            'MlbOffset', newDec.(pol).AttemptOffset(u)));
+            'UsersOnFrom', sum(pN == f), 'UsersOnTo', sum(pN == g)));
         % Ακολουθία των 2 s πριν από την απόφαση (παλαιότερο -> τρέχον βήμα).
         seq = nan(W, 4);
         for k = 1:W
@@ -1071,8 +1025,8 @@ keys = {'dtSeconds','ueSpeedKmh','simDurationS','numUsers','walkerT','walkerP','
         'chunkS','datasetStride','rngSeed','datasetPath', ...
         'hysteresisDb','timeToTriggerMs','l3FilterK','measPeriodMs','measAveraging', ...
         'pingPongMtsS','bsRings','bsIsdM','satFreqReuse', ...
-        'mlbMaxOffsetDb','handoverEventsPath','wrapAround','bsSectors', ...
-        'rlfQoutDb','rlfQinDb','rlfT310Ms','rlfN310','rlfN311','softLosState','mlbReportPeriodMs', ...
+        'handoverEventsPath','wrapAround','bsSectors', ...
+        'rlfQoutDb','rlfQinDb','rlfT310Ms','rlfN310','rlfN311','softLosState','loadReportPeriodMs', ...
         'mlGatePath','mlReportIntervalMs'};
 tf = true;
 for k = 1:numel(keys)
@@ -1217,8 +1171,8 @@ for u = 1:numUsers
 end
 end
 
-function validateOutputs(typeVec, capacityVec, throughputVec, nodeLoadVec, sinrVec, stepIdx)
-% Συνέπεια εξόδων (outage / συνδεδεμένος).
+function validateOutputs(typeVec, capacityVec, throughputVec, nodeLoadVec, sinrVec, hasSn, stepIdx)
+% Συνέπεια εξόδων (outage / συνδεδεμένος). hasSn: ο χρήστης έχει SN (MR-DC).
 isOut = typeVec == "Outage";
 if any(isOut & (~isnan(capacityVec) | throughputVec ~= 0 | nodeLoadVec ~= 0))
     error('runSimulation:OutageInconsistent', ...
@@ -1240,7 +1194,9 @@ if any(~isOut & nodeLoadVec < 1)
         'Step %d: connected UE on a node with load < 1.', ...
         stepIdx);
 end
-if any(~isOut & isnan(sinrVec) & capacityVec ~= 0)
+% Ζεύξη MN χωρίς μέτρηση (T310 σε εξέλιξη): ρυθμός μόνο από τον SN· η μετάδοση στο
+% SCG αναστέλλεται μόνο με τη δήλωση RLF του MCG (TS 38.331 §5.3.10.3).
+if any(~isOut & isnan(sinrVec) & ~hasSn & capacityVec ~= 0)
     error('runSimulation:SinrInconsistent', ...
         'Step %d: UE without a modelled link has non-zero capacity.', ...
         stepIdx);
