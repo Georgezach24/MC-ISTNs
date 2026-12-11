@@ -127,7 +127,7 @@ if any(isOut)
 end
 legend(ax, h, lbl, 'Location', 'southoutside', 'NumColumns', 2, 'FontSize', 8);
 
-title(tl, sprintf('Network snapshot at the peak elevation of the reference pass (ISD %g m)', P.bsIsdM), ...
+title(tl, sprintf('Network snapshot at the highest satellite elevation of the reference window (ISD %g m)', P.bsIsdM), ...
     'FontWeight', 'bold', 'FontSize', 10);
 saveThesisFigure(fig, pngPath);
 end

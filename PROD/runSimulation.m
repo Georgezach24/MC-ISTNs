@@ -1,12 +1,13 @@
-function [convTable, summary] = runSimulation(opts)
+function [chunkTable, summary] = runSimulation(opts)
 %RUNSIMULATION Προσομοίωση ISTN (επίγειο UMa + LEO).
-%   Μονάδα: μία διέλευση = ένα drop με νέους χρήστες (TR 38.821 Πίν. 4.2-3·
-%   M.2412-0 §7.1). Βήμα 0.2 s. Ίδιες διελεύσεις σε όλες τις πολιτικές
-%   (κατά ζεύγη, 95% CI: M.2412-0 §7.1, M.2514-0 §8.2.4).
-%   Χρήστες 3 km/h, τυχαία κατεύθυνση (M.2412-0 §8.4).
+%   Μία συνεχής εκτέλεση simDurationS με numUsers χρήστες που κινούνται χωρίς
+%   διακοπή (100 000 s, 50 UE: Aggarwal et al., ICSigSys 2026). Αποτελέσματα:
+%   μέσος όρος σε όλη την εκτέλεση. Βήμα 0.2 s. Ίδιο κανάλι σε όλες τις πολιτικές.
+%   Χρήστες 3 km/h, τυχαία κατεύθυνση (M.2412-0 §8.4), wrap-around (TR 38.901).
+%   Δορυφόροι: αστερισμός αναφοράς Walker-Delta (TR 38.821 §6.1.4.2 Option-1).
 %
-%   runSimulation()                          % προεπιλογές
-%   runSimulation(struct('numPasses',10))    % σύντομη δοκιμή
+%   runSimulation()                              % προεπιλογές
+%   runSimulation(struct('simDurationS',900))    % σύντομη δοκιμή
 %
 % Έξοδοι: Dataset/dataset.csv, Dataset/handover_events.mat,
 %         Results/simulation_results.mat, Results/*.png
@@ -19,11 +20,12 @@ thisDir = fileparts(mfilename('fullpath'));
 def = struct( ...
     'dtSeconds',    0.2, ...    % s, βήμα = περίοδος L1->L3 (TR 36.839 Πίν. 5.3.2.1, TS 38.133 Πίν. 9.2.5.2-1)
     'ueSpeedKmh',   3, ...      % km/h, πεζός χρήστης (M.2412 ΠΙΝ. 5 b/c)
-    'passWindowS',  900, ...    % s, παράθυρο ανά διέλευση γύρω από τη μέγιστη προσέγγιση
-    'numPasses',    300, ...    % σταθερό πλήθος διελεύσεων
-    'geometryGrid', true, ...   % στρωματοποιημένη εγκάρσια μετατόπιση ίχνους· false = rand() ανά διέλευση
-    'ciTolerance',  0.05, ...   % στόχος: σχετικό ημιεύρος 95% CI (ρυθμός/ενέργεια)
-    'ciToleranceFrac', 0.02, ...% στόχος: απόλυτο ημιεύρος 95% CI (ποσοστά)
+    'simDurationS', 100000, ... % s, μία συνεχής εκτέλεση (Aggarwal et al.: 100 000 s)
+    'numUsers',     50, ...     % χρήστες σε όλη την εκτέλεση (Aggarwal et al.: 50 UE)
+    'walkerT',      108, ...    % Walker-Delta i:T/P/F (TR 38.821 §6.1.4.2 Option-1): πλήθος δορυφόρων
+    'walkerP',      9, ...      %   τροχιακά επίπεδα
+    'walkerF',      2, ...      %   phasing· το μικρότερο T με δορυφόρο >= 20° σε όλη την περιοχή
+    'chunkS',       900, ...    % s, σημείο ελέγχου και εγγραφή του dataset (δεν αλλάζει τα αποτελέσματα)
     'datasetStride', 25, ...    % κάθε πόσα βήματα γράφεται γραμμή στο dataset (25 x 0.2 s = 5 s)
     'hysteresisDb',  3, ...      % TS 38.331 §6.3.2: 0..15 dB, βήμα 0.5 dB (τιμή πεδίου 6)
     'timeToTriggerMs', 480, ...  % TR 36.839 Πίν. 5.3.2.1 Set 1 (με offset 3 dB, K = 4)· 3 βήματα στο Δt = 0.2 s
@@ -37,18 +39,15 @@ def = struct( ...
     'l3FilterK',     4, ...      % TS 38.331 §6.3.2 filterCoefficient (DEFAULT fc4)· 0 = χωρίς φίλτρο
     'measPeriodMs',  200, ...    % TS 38.133 Πίν. 9.2.5.2-1, FR1 χωρίς DRX
     'measAveraging', true, ...   % μέση τιμή μέτρησης μέσα στο βήμα· false = στιγμιαίο δείγμα
-    'numUsersRange', [10 30], ...% [min max] χρήστες ανά διέλευση, ομοιόμορφα
     'bsRings',       2, ...      % δακτύλιοι εξαγωνικού πλέγματος: 2 -> 19 σταθμοί (TR 38.901 Πίν. 7.2-1)
     'bsIsdM',        500, ...    % m, απόσταση σταθμών (TR 38.901 Πίν. 7.8-1, UMa)
-    'numSats',       3, ...      % διαδοχικοί δορυφόροι στο ίδιο τροχιακό επίπεδο
     'satFreqReuse',  1, ...      % TR 38.821 Πίν. 6.1.1.1-5: Option 1 = 1, Option 2 = 3
     'mlbReportPeriodMs', 1000, ...% ms, Reporting Periodicity της αναφοράς φόρτου (TS 38.423 §9.1.3.18)
     'mlbMaxOffsetDb', 6, ...     % dB ανά μονάδα διαφοράς φόρτου (Nasri & Altman: HMmax - f(0) = 12 - 6)
-    'mlGatePath', fullfile(thisDir, '..', 'Model', 'results_handover_gate', 'handover_gate.mat'), ... % μοντέλο ML· χωρίς αρχείο = χωρίς τις πολιτικές *ML
+    'mlGatePath', fullfile(thisDir, '..', 'Model', 'results_handover_lstm', 'handover_lstm.mat'), ... % μοντέλο ML (LSTM)· χωρίς αρχείο = χωρίς τις πολιτικές *ML
     'mlReportIntervalMs', 240, ...% ms, reportInterval (TS 38.331 ReportConfigNR)
-    'wrapAround',    true, ...   % wrap-around του πλέγματος (TR 38.901)
+    'wrapAround',    true, ...   % wrap-around του πλέγματος (TR 38.901)· απαραίτητο στη συνεχή εκτέλεση
     'bsSectors',     3, ...      % τομείς ανά site: 3 (TR 38.901 Πίν. 7.8-1) ή 1
-    'numWorkers',    6, ...      % παράλληλες διελεύσεις (Parallel Computing Toolbox)· 0 = σειριακά
     'resume',       true, ...   % συνέχιση από σημείο ελέγχου, αν υπάρχει
     'rngSeed',      42, ...
     'datasetPath',  fullfile(thisDir, '..', 'Dataset', 'dataset.csv'), ...
@@ -85,19 +84,19 @@ if opts.resume && isfile(checkpointPath) && isfile(opts.datasetPath)
         % Διακοπή μεταξύ CSV και σημείου ελέγχου: διπλές γραμμές, άρα σταματάμε.
         lastInCsv = max(readmatrix(opts.datasetPath, 'Range', 'A:A', ...
             'NumHeaderLines', 1));
-        if lastInCsv ~= S.ckpt.passIdx
+        if lastInCsv ~= S.ckpt.lastRowStep
             error('runSimulation:CheckpointMismatch', ...
-                ['The dataset reaches pass %d but the checkpoint pass %d: the previous ' ...
+                ['The dataset reaches step %d but the checkpoint step %d: the previous ' ...
                  'run was interrupted between the two writes. Delete %s and %s and ' ...
                  'start again.'], ...
-                lastInCsv, S.ckpt.passIdx, opts.datasetPath, checkpointPath);
+                lastInCsv, S.ckpt.lastRowStep, opts.datasetPath, checkpointPath);
         end
         resumeState = S.ckpt;
-        fprintf('Resuming from checkpoint: %d passes already completed.\n', ...
-            resumeState.passIdx);
+        fprintf('Resuming from checkpoint: %d of %d s already simulated.\n', ...
+            round((resumeState.s - 1)*opts.dtSeconds), opts.simDurationS);
     else
         fprintf(['Checkpoint found with different parameters: ignored, ' ...
-                 'the run starts from pass 1.\n']);
+                 'the run starts from t = 0.\n']);
     end
 end
 
@@ -109,7 +108,7 @@ if isempty(resumeState)
 end
 
 wgs84 = wgs84Ellipsoid;
-cLight = physconst('LightSpeed');
+
 
 %% ------------------ Τοπολογία σταθμών βάσης ------------------
 % Εξαγωνικό πλέγμα (TR 38.901 Πίν. 7.2-1, 7.8-1: UMa, 19 sites, ISD 500 m, 25 m).
@@ -177,7 +176,6 @@ if opts.wrapAround
     end
 end
 
-numUsersRange = opts.numUsersRange;
 ueHeightM     = 1.5;      % m, TR 38.901 Πίν. 7.4.1-1 (υπαίθριος χρήστης)
 
 %% ------------------ Ραδιο-παράμετροι ------------------
@@ -271,18 +269,24 @@ satParameters.Power.EtaPA = 0.4;
 d2dMinM = 10;
 d2dMaxM = 5000;
 
-% Χρήστες ομοιόμορφα στις κυψέλες (TR 38.901 Πίν. 7.2-1), >= 35 m από σταθμό.
-ueSpeedMps   = opts.ueSpeedKmh / 3.6;
-maxWalkM     = ueSpeedMps * opts.passWindowS;
-userRMinM    = 35;
-userRMaxM    = cellRadiusM + maxWalkM;
-if userRMinM >= userRMaxM || 2*bsClusterRadiusM + cellRadiusM + maxWalkM > d2dMaxM
-    error('runSimulation:WindowTooLong', ...
-        ['At %.2f m/s over a %.0f s window a UE moves %.0f m, so with %d rings ' ...
-         'and ISD %g m some link would leave the UMa validity range [%d, %d] m ' ...
-         '(TR 38.901 Table 7.4.1-1). Reduce passWindowS or bsRings.'], ...
-        ueSpeedMps, opts.passWindowS, maxWalkM, opts.bsRings, opts.bsIsdM, d2dMinM, d2dMaxM);
+% Χρήστες ομοιόμορφα στις κυψέλες (TR 38.901 Πίν. 7.2-1) και σε όλη την κίνηση
+% >= 35 m από κάθε σταθμό (ελάχιστη απόσταση BS-UT του UMa, TR 38.901 Πίν. 7.2-1).
+ueSpeedMps = opts.ueSpeedKmh / 3.6;
+userRMinM  = 35;
+if ~opts.wrapAround
+    error('runSimulation:WrapAroundRequired', ...
+        'The continuous run needs wrap-around (TR 38.901): without it the UEs leave the layout.');
 end
+% Διανύσματα του πλέγματος των αντιγράφων και όλες οι εικόνες των sites, [ανατολικά βόρεια] m.
+wrapLatticeM = wrapShiftM(2:end,:);
+siteImgXY = reshape(reshape(hexOffsets, numBs, 1, 2) + reshape(wrapShiftM, 1, numImg, 2), [], 2);
+if 2*bsClusterRadiusM + cellRadiusM > d2dMaxM
+    error('runSimulation:LayoutTooLarge', ...
+        ['With %d rings and ISD %g m some link would leave the UMa validity range ' ...
+         '[%d, %d] m (TR 38.901 Table 7.4.1-1). Reduce bsRings.'], ...
+        opts.bsRings, opts.bsIsdM, d2dMinM, d2dMaxM);
+end
+
 
 %% ------------------ Μέτρηση ------------------
 % M_n: μέσος όρος 200 ms (TS 38.133 Πίν. 9.2.5.2-1, δείγματα κατά Clarke).
@@ -306,8 +310,11 @@ end
 simParameters.Meas.L3Alpha = l3Alpha;
 satParameters.Meas.L3Alpha = l3Alpha;
 
-%% ------------------ Τροχιά LEO (κυκλική Κεπλεριανή) ------------------
-% Στοιχεία εφημερίδας κατά TR 38.821 Πίν. 7.3.6.1-1, με εκκεντρότητα μηδέν.
+%% ------------------ Αστερισμός LEO (Walker-Delta, κυκλικές Κεπλεριανές τροχιές) ------------------
+% TR 38.821 §6.1.4.2 Option-1: αστερισμός αναφοράς. Ύψος 600 km (TR 38.821 Set-1,
+% LEO-600), κλίση 53° (στοιχεία εφημερίδας TR 38.821 Πίν. 7.3.6.1-1, εκκεντρότητα 0).
+% T/P/F: το μικρότερο T για το οποίο υπάρχει σε όλη τη διάρκεια δορυφόρος >= 20°
+% σε όλη την περιοχή (υπολογισμός της μελέτης· η έκθεση δεν ορίζει αστερισμό).
 muEarth    = 3.986004418e14;   % m^3/s^2
 Re         = 6378137;          % m, ισημερινή ακτίνα WGS84
 omegaEarth = 7.2921150e-5;     % rad/s
@@ -317,52 +324,44 @@ orbitalPeriodS = 2*pi*sqrt(a^3/muEarth);
 meanMotion     = 2*pi/orbitalPeriodS;
 groundSpeedMps = meanMotion * Re;
 
+satsPerPlane = opts.walkerT / opts.walkerP;
+if satsPerPlane ~= round(satsPerPlane)
+    error('runSimulation:Walker', 'walkerT (%d) must be a multiple of walkerP (%d).', ...
+        opts.walkerT, opts.walkerP);
+end
+kSat = (0:opts.walkerT-1)';
+pSat = floor(kSat / satsPerPlane);
+sSat = mod(kSat, satsPerPlane);
+walker = struct('Raan', 2*pi*pSat/opts.walkerP, ...
+    'U0', 2*pi*sSat/satsPerPlane + 2*pi*opts.walkerF*pSat/opts.walkerT, ...
+    'Incl', deg2rad(inclDeg), 'A', a, 'N', meanMotion, 'We', omegaEarth);
+numSatsAll = opts.walkerT;
+
 centerLat = mean(bs_geo(:,1));
 centerLon = mean(bs_geo(:,2));
+[cx, cy, cz] = geodetic2ecef(wgs84, centerLat, centerLon, 0);
+centerEcef = [cx cy cz];
+centerUp   = [cosd(centerLat)*cosd(centerLon), cosd(centerLat)*sind(centerLon), sind(centerLat)];
 
-% Όρισμα πλάτους στο σημείο μέγιστης προσέγγισης: sin(lat) = sin(i)*sin(u).
-uPeakRad = asin(min(max(sind(centerLat)/sind(inclDeg), -1), 1));
-% Ορθή αναφορά ανερχόμενου δεσμού ώστε το ίχνος να περνά από το κέντρο.
-lonPeakInertialRad = atan2(cosd(inclDeg)*sin(uPeakRad), cos(uPeakRad));
-tPeakS   = uPeakRad / meanMotion;
-raanBase = deg2rad(centerLon) + omegaEarth*tPeakS - lonPeakInertialRad;
-
-% Εγκάρσια μετατόπιση ίχνους ανά διέλευση (ζενιθιακή έως οριακή).
-raanSpanRad = findMaxRaanOffset(raanBase, uPeakRad, meanMotion, inclDeg, a, ...
-    omegaEarth, tPeakS, opts.passWindowS, centerLat, centerLon, wgs84, ...
-    satParameters.MinElevationDeg);
-
-% numSats δορυφόροι στο ίδιο επίπεδο, ο μεσαίος στη μέγιστη προσέγγιση·
-% ο επόμενος ανατέλλει όταν κλείνει το παράθυρο.
-halfVisS = zenithHalfVisibilityS(raanBase, uPeakRad, meanMotion, inclDeg, a, ...
-    omegaEarth, tPeakS, opts.passWindowS, centerLat, centerLon, wgs84, ...
-    satParameters.MinElevationDeg);
-if opts.numSats > 1
-    satSpacingS = (opts.passWindowS/2 + halfVisS) / ((opts.numSats+1)/2);
-else
-    satSpacingS = 0;
-end
-satUOffsetRad = ((opts.numSats+1)/2 - (1:opts.numSats)') * meanMotion*satSpacingS;
-
-% Στρωματοποιημένη μετατόπιση, σε τυχαία σειρά.
-if opts.geometryGrid
-    gridStream = RandStream('mt19937ar', 'Seed', opts.rngSeed);
-    raanOffsetFrac = -1 + (2*randperm(gridStream, opts.numPasses) - 1) / opts.numPasses;
+% Έλεγχος κάλυψης σε όλη τη διάρκεια (κάθε 5 s): μέγιστη ανύψωση από το κέντρο.
+tChk = 0:5:opts.simDurationS;
+minMaxElevDeg = Inf;
+for i = 1:numel(tChk)
+    elC = satElevationDeg(walkerEcef(walker, tChk(i)), centerEcef, centerUp);
+    minMaxElevDeg = min(minMaxElevDeg, max(elC));
 end
 
-%% ------------------ Δείκτες σύγκλισης ------------------
-% Ανά διέλευση (η ανεξάρτητη μονάδα). Το μέσο SINR καταγράφεται χωρίς στόχο.
+
+%% ------------------ Δείκτες της εκτέλεσης ------------------
 kpiNames = {'MeanCapacity_Mbps','MeanSinr_dB','FracServed','FracSatellite','MeanBitPerJouleRf'};
-kpiIsFraction = [false false true true false];
-kpiHasTarget = [true false true true true];
 numKpi = numel(kpiNames);
-passKpi = nan(opts.numPasses, numKpi);
 
 %% ------------------ Πολιτικές ------------------
-% Όλες στο ίδιο κανάλι (κατά ζεύγη). *MLB: με MLB, *ML: με ML.
-policyNames   = {'Actual','TerrestrialOnly','SatelliteOnly','ActualMLB','TerrestrialOnlyMLB'};
+% Όλες στο ίδιο κανάλι. *MLB: με MLB, *ML: με ML.
+policyNames   = {'Actual','TerrestrialOnly','SatelliteOnly','ActualMLB','TerrestrialOnlyMLB', ...
+                 'MultiConn'};
 if hasMlGate
-    policyNames = [policyNames, {'ActualML','ActualMLBML'}];
+    policyNames = [policyNames, {'ActualML','ActualMLBML','MultiConnML'}];
 end
 policyMetrics = {'MeanCapacity_Mbps','TotalRate_Mbps','FracServed', ...
                  'FracBelowTarget','FracOutage','BitPerJouleRf','Spectrum_MHz', ...
@@ -370,387 +369,390 @@ policyMetrics = {'MeanCapacity_Mbps','TotalRate_Mbps','FracServed', ...
                  'HoRateTerrSat_perUserMin','HoRateSatSat_perUserMin', ...
                  'PingPongRate_perUserMin','RlfRate_perUserMin', ...
                  'RlfRateTerr_perUserMin','RlfRateSat_perUserMin', ...
-                 'HoFailRate_perUserMin','FracSatellite'};
+                 'HoFailRate_perUserMin','FracSatellite', ...
+                 'FracMultiConn','SnAddRate_perUserMin','SnChangeRate_perUserMin', ...
+                 'ScgFailRate_perUserMin','SnReleaseRate_perUserMin'};
 if hasMlGate
     policyMetrics{end+1} = 'HoHeldRate_perUserMin';
 end
 numPolicy       = numel(policyNames);
 numPolicyMetric = numel(policyMetrics);
-policyPassKpi   = nan(opts.numPasses, numPolicy, numPolicyMetric);
 
-convRows = cell(opts.numPasses,1);
-checksRun = 0;
-gateChecksRun = 0;   % handovers *ML με ελεγμένα χαρακτηριστικά
-totalRows = 0;
+%% ------------------ Συνεχής εκτέλεση ------------------
+numSteps   = round(opts.simDurationS/opts.dtSeconds);       % t = 0 .. simDurationS - dt
+chunkSteps = round(opts.chunkS/opts.dtSeconds);
+numChunks  = ceil(numSteps/chunkSteps);
+numUsers   = opts.numUsers;
+stepM      = ueSpeedMps * opts.dtSeconds;
+
+% Καταγραφή handovers· εκπαίδευση μόνο από Actual/ActualMLB.
+hoLogPolicies = {'Actual','ActualMLB','MultiConn'};
+if hasMlGate
+    hoLogPolicies = [hoLogPolicies, {'ActualML','ActualMLBML','MultiConnML'}];
+end
+% Ιστορικό μέτρησης 2 s (δείγματα t, t-1 s, t-2 s· Aggarwal et al.).
+hoHistW = 2*round(1/opts.dtSeconds) + 1;
 
 fprintf('ISTN system-level simulation: 5G NR UMa (TN) + LEO-600 (NTN)\n');
-fprintf('  Time step = %g s | UE speed = %g km/h (%.3f m/s) | pass window = %g s\n', ...
-    opts.dtSeconds, opts.ueSpeedKmh, ueSpeedMps, opts.passWindowS);
-fprintf('  UE displacement per step = %.3f m (ITU-R M.2412-0 Annex 1 §5.3.2 limit: 1 m)\n', ueSpeedMps*opts.dtSeconds);
-fprintf('  Orbital period = %.0f s | ground-track speed = %.0f m/s\n', orbitalPeriodS, groundSpeedMps);
-fprintf('  Cross-track offset range of the ground track = ±%.2f°\n', rad2deg(raanSpanRad));
-fprintf('  TN: %d sites x %d sectors = %d cells (hexagonal layout, ISD %g m) | UEs per pass: %d-%d, uniform over the cells, path >= %.0f m from every site\n', ...
-    numBs, numSec, numCells, opts.bsIsdM, numUsersRange(1), numUsersRange(2), userRMinM);
-fprintf('  NTN: %d satellites in one orbital plane, spaced %.1f s (%.2f°, i.e. %.1f per plane) | zenith-pass visibility %.0f s | FRF = %d (%.0f MHz per beam)\n', ...
-    opts.numSats, satSpacingS, rad2deg(meanMotion*satSpacingS), ...
-    ternary(satSpacingS > 0, orbitalPeriodS/max(satSpacingS,eps), NaN), 2*halfVisS, ...
+fprintf('  One continuous run: %.0f s (%.2f h), %d UEs | time step = %g s | UE speed = %g km/h (%.3f m/s)\n', ...
+    opts.simDurationS, opts.simDurationS/3600, numUsers, opts.dtSeconds, opts.ueSpeedKmh, ueSpeedMps);
+fprintf('  UE displacement per step = %.3f m (ITU-R M.2412-0 Annex 1 §5.3.2 limit: 1 m)\n', stepM);
+fprintf('  TN: %d sites x %d sectors = %d cells (hexagonal layout, ISD %g m, wrap-around) | UEs >= %.0f m from every site\n', ...
+    numBs, numSec, numCells, opts.bsIsdM, userRMinM);
+fprintf('  NTN: Walker-Delta %g°: %d/%d/%d at %.0f km | orbital period %.0f s | ground-track speed %.0f m/s | FRF = %d (%.0f MHz per beam)\n', ...
+    inclDeg, opts.walkerT, opts.walkerP, opts.walkerF, satAltitude/1e3, orbitalPeriodS, groundSpeedMps, ...
     opts.satFreqReuse, satParameters.Bandwidth/1e6);
-fprintf('  Passes: %d (fixed number) | ground-track offsets: %s\n', opts.numPasses, ...
-    ternary(opts.geometryGrid, 'stratified', 'random'));
-fprintf('  Precision target (ITU-R M.2412-0 §7.1, reported only): 95%% CI half-width < %.0f%% relative / %.0f percentage points\n', ...
-    100*opts.ciTolerance, 100*opts.ciToleranceFrac);
+fprintf('  Lowest elevation of the highest satellite over the run (area centre, every 5 s): %.2f° (mask %g°)\n', ...
+    minMaxElevDeg, satParameters.MinElevationDeg);
 fprintf('  Event A3: hysteresis = %.1f dB | time-to-trigger = %d ms (%d steps)\n', ...
     opts.hysteresisDb, opts.timeToTriggerMs, ...
     max(1, ceil(opts.timeToTriggerMs/(opts.dtSeconds*1000))));
-fprintf('  Measurement: mean of %d (TN) / %d (NTN) independent samples per step | L3 filter k = %d -> a = %.3f\n', ...
+fprintf('  Measurement: mean of %d (TN) / %d (NTN) independent samples per step | L3 filter k = %d -> a = %.3f\n\n', ...
     simParameters.Meas.NAvg, satParameters.Meas.NAvg, opts.l3FilterK, l3Alpha);
-fprintf('  KPIs with a precision target: %s\n\n', strjoin(kpiNames(kpiHasTarget), ', '));
-
-%% ------------------ Βρόχος διελεύσεων ------------------
-passIdx = 0;
-refPassTable = table();
-refSnapshot = struct();
-
-% Καταγραφή handovers· εκπαίδευση μόνο από Actual/ActualMLB.
-hoLogPolicies = {'Actual','ActualMLB'};
-if hasMlGate
-    hoLogPolicies = [hoLogPolicies, {'ActualML','ActualMLBML'}];
-end
-% Ιστορικό μέτρησης 2 s (δείγματα t, t-1 s, t-2 s· Aggarwal et al.).
-hoHistW       = 2*round(1/opts.dtSeconds) + 1;
-hoEventCells  = cell(opts.numPasses,1);
-
-if ~isempty(resumeState)
-    passIdx     = resumeState.passIdx;
-    passKpi(1:passIdx,:) = resumeState.passKpi;
-    policyPassKpi(1:passIdx,:,:) = resumeState.policyPassKpi;
-    convRows(1:passIdx)  = resumeState.convRows;
-    totalRows     = resumeState.totalRows;
-    checksRun     = resumeState.checksRun;
-    gateChecksRun = resumeState.gateChecksRun;
-    refSnapshot   = resumeState.refSnapshot;
-    refPassTable  = resumeState.refPassTable;
-    hoEventCells(1:passIdx) = resumeState.hoEventCells;
-end
-
-%% ------------------ Παράλληλη εκτέλεση διελεύσεων ------------------
-% Ανεξάρτητες διελεύσεις: parfor σε ομάδες, εγγραφή με τη σειρά.
-if ~opts.geometryGrid
-    raanOffsetFrac = [];
-end
-passCtx = struct();
-passCtx.a                = a;
-passCtx.bsCenterGeo      = bsCenterGeo;
-passCtx.bsClusterRadiusM = bsClusterRadiusM;
-passCtx.bsImageGeo       = bsImageGeo;
-passCtx.bs_geo           = bs_geo;
-passCtx.cLight           = cLight;
-passCtx.cellRadiusM      = cellRadiusM;
-passCtx.cell_geo         = cell_geo;
-passCtx.d2dMaxM          = d2dMaxM;
-passCtx.d2dMinM          = d2dMinM;
-passCtx.ghost_geo        = ghost_geo;
-passCtx.hoHistW          = hoHistW;
-passCtx.hoLogPolicies    = hoLogPolicies;
-passCtx.inclDeg          = inclDeg;
-passCtx.maxWalkM         = maxWalkM;
-passCtx.meanMotion       = meanMotion;
-passCtx.numCells         = numCells;
-passCtx.numKpi           = numKpi;
-passCtx.numPolicy        = numPolicy;
-passCtx.numPolicyMetric  = numPolicyMetric;
-passCtx.numUsersRange    = numUsersRange;
-passCtx.omegaEarth       = omegaEarth;
-passCtx.opts             = opts;
-passCtx.policyMetrics    = policyMetrics;
-passCtx.policyNames      = policyNames;
-passCtx.raanBase         = raanBase;
-passCtx.raanOffsetFrac   = raanOffsetFrac;
-passCtx.raanSpanRad      = raanSpanRad;
-passCtx.satParameters    = satParameters;
-passCtx.satUOffsetRad    = satUOffsetRad;
-passCtx.simParameters    = simParameters;
-passCtx.tPeakS           = tPeakS;
-passCtx.uPeakRad         = uPeakRad;
-passCtx.ueHeightM        = ueHeightM;
-passCtx.ueSpeedMps       = ueSpeedMps;
-passCtx.userRMinM        = userRMinM;
-passCtx.wgs84            = wgs84;
-numWorkers = 0;
-if opts.numWorkers > 0 && ~isempty(ver('parallel')) && license('test', 'Distrib_Computing_Toolbox')
-    pool = gcp('nocreate');
-    if isempty(pool)
-        pool = parpool('local', opts.numWorkers);
-    end
-    numWorkers = pool.NumWorkers;
-end
-fprintf('  Pass execution: %s\n\n', ternary(numWorkers > 0, ...
-    sprintf('parallel, %d workers', numWorkers), 'serial'));
 
 mlGateSha256 = '';
 if hasMlGate
     mlGateSha256 = mlGateInfo.Sha256;
 end
 
-while passIdx < opts.numPasses
-    batch = passIdx+1 : min(passIdx + max(numWorkers,1), opts.numPasses);
-    res = cell(numel(batch), 1);
-    if numWorkers > 0
-        parfor jB = 1:numel(batch)
-            res{jB} = runOnePass(batch(jB), passCtx);
-        end
-    else
-        for jB = 1:numel(batch)
-            res{jB} = runOnePass(batch(jB), passCtx);
-        end
+% -- Κατάσταση της εκτέλεσης (νέα ή από σημείο ελέγχου) --
+if isempty(resumeState)
+    rng(opts.rngSeed, 'twister');
+    % Χρήστες: θέση ομοιόμορφη στις κυψέλες, τυχαία κατεύθυνση (M.2412-0 §8.4).
+    user_xy = zeros(numUsers, 2);
+    walkAzimuthDeg = zeros(numUsers, 1);
+    for u = 1:numUsers
+        [uLat, uLon, walkAzimuthDeg(u)] = randUserAndHeading(bsCenterGeo, bs_geo, ghost_geo, ...
+            reshape(bsImageGeo, [], 2), wgs84, bsClusterRadiusM + cellRadiusM, userRMinM, 0);
+        [dU, azU] = distance(bsCenterGeo(1), bsCenterGeo(2), uLat, uLon, wgs84);
+        user_xy(u,:) = wrapToCell(dU*[sind(azU) cosd(azU)], wrapLatticeM);
     end
-
-    for jB = 1:numel(batch)
-        passIdx = batch(jB);
-        R = res{jB};
-        res{jB} = [];
-        passKpi(passIdx,:)          = R.passKpi;
-        policyPassKpi(passIdx,:,:)  = R.policyPassKpi;
-        hoEventCells{passIdx}       = R.hoEvents;
-        checksRun                   = checksRun + R.checks;
-        gateChecksRun               = gateChecksRun + R.gateChecks;
-        if passIdx == 1
-            refSnapshot = R.refSnapshot;
-        end
-
-        % -- Εγγραφή --
-        passTable = R.passTable;
-        if passIdx == 1
-            writetable(passTable, opts.datasetPath);
-            refPassTable = R.refPassTable;
-        else
-            writetable(passTable, opts.datasetPath, 'WriteMode', 'append');
-        end
-        totalRows = totalRows + height(passTable);
-        clear passTable R;
-
-        % -- 95% CI του μέσου όρου ως τώρα (καμπύλη σύγκλισης) --
-        relHw = nan(1,numKpi);
-        for k = 1:numKpi
-            x = passKpi(1:passIdx,k);
-            x = x(isfinite(x));
-            if numel(x) < 2
-                relHw(k) = Inf;
-                continue;
-            end
-            hw = 1.96 * std(x) / sqrt(numel(x));
-            if kpiIsFraction(k)
-                relHw(k) = hw;                       % απόλυτο ημιεύρος για ποσοστά
-            else
-                relHw(k) = hw / max(abs(mean(x)), eps);
-            end
-        end
-
-        convRows{passIdx} = [passIdx, totalRows, mean(passKpi(1:passIdx,:),1,'omitnan'), relHw];
-
-        if mod(passIdx,10) == 0 || passIdx <= 3 || passIdx == opts.numPasses
-            fprintf('  Pass %3d/%d | rows %8d | mean UE rate %6.2f Mbps | SE target met %5.1f%% | on NTN %5.1f%% | max CI half-width %.4f | memory %5.2f GB\n', ...
-                passIdx, opts.numPasses, totalRows, mean(passKpi(1:passIdx,1),'omitnan'), ...
-                100*mean(passKpi(1:passIdx,3),'omitnan'), ...
-                100*mean(passKpi(1:passIdx,4),'omitnan'), max(relHw(kpiHasTarget)), ...
-                matlabMemoryGb());
-        end
-
-        % Σημείο ελέγχου μετά από κάθε διέλευση.
-        ckpt = struct('passIdx', passIdx, 'passKpi', passKpi(1:passIdx,:), ...
-            'policyPassKpi', policyPassKpi(1:passIdx,:,:), ...
-            'convRows', {convRows(1:passIdx)}, 'totalRows', totalRows, ...
-            'checksRun', checksRun, 'gateChecksRun', gateChecksRun, 'refSnapshot', refSnapshot, ...
-            'refPassTable', refPassTable, 'hoEventCells', {hoEventCells(1:passIdx)}, ...
-            'opts', opts, 'mlGateSha256', mlGateSha256);
-        save(checkpointPath, 'ckpt');
+    st0 = 1;
+    channelState = [];
+    decisionState = [];
+    prevServingNode = strings(numUsers,1);
+    hoHist = struct('Bs', nan(hoHistW, numUsers, numCells), ...
+        'Sat', nan(hoHistW, numUsers, numSatsAll), ...
+        'Elev', nan(hoHistW, numUsers, numSatsAll), 'Dist', nan(numUsers, numCells));
+    acc = struct('kpiSum', zeros(1,numKpi), 'kpiCnt', zeros(1,numKpi), ...
+        'polSum', zeros(numPolicy, numPolicyMetric), 'polCnt', zeros(numPolicy, numPolicyMetric));
+    chunkPol = nan(numChunks, numPolicy, numPolicyMetric);
+    EV = newEventStore(numel(handoverEventNumNames()), hoHistW);
+    openEv = struct();
+    for pL = hoLogPolicies
+        openEv.(pL{1}) = struct('Row', zeros(0,1), 'User', zeros(0,1), 'To', strings(0,1), 'Step', zeros(0,1));
     end
+    totalRows     = 0;
+    lastRowStep   = 0;
+    checksRun     = 0;
+    gateChecksRun = 0;
+    refSnapshot   = struct();
+    refChunkTable = table();
+    refBestElev   = -Inf;
+else
+    R0 = resumeState;
+    rng(R0.rngState);
+    user_xy = R0.user_xy;           walkAzimuthDeg = R0.walkAzimuthDeg;
+    st0 = R0.s;                     channelState = R0.channelState;
+    decisionState = R0.decisionState; prevServingNode = R0.prevServingNode;
+    hoHist = R0.hoHist;             acc = R0.acc;
+    chunkPol = R0.chunkPol;         EV = R0.EV;
+    openEv = R0.openEv;             totalRows = R0.totalRows;
+    lastRowStep = R0.lastRowStep;   checksRun = R0.checksRun;
+    gateChecksRun = R0.gateChecksRun; refSnapshot = R0.refSnapshot;
+    refChunkTable = R0.refChunkTable; refBestElev = R0.refBestElev;
+    clear R0 resumeState;
 end
 
-numPasses = passIdx;
+tWall = tic;
+s = st0;
+while s <= numSteps
+    chunkIdx = ceil(s/chunkSteps);
+    sEnd = min(chunkIdx*chunkSteps, numSteps);
+    nChunkSteps = sEnd - s + 1;
+    fullRes = (chunkIdx == 1);   % το πρώτο τμήμα γράφεται και σε πλήρη ανάλυση (αναφορά)
+    numBuf = zeros(nChunkSteps*numUsers, 24);
+    strBuf = strings(nChunkSteps*numUsers, 6);
+    rowPtr = 0;
+    cSum = zeros(numPolicy, numPolicyMetric);
+    cCnt = zeros(numPolicy, numPolicyMetric);
 
-%% ------------------ Σύγκριση πολιτικών κατά ζεύγη ------------------
-% Η στατιστική γίνεται στη διαφορά ανά διέλευση (ίδιο κανάλι, ίδια τοπολογία).
-pol = policyPassKpi(1:numPasses,:,:);
+    for s = s:sEnd
+        t = (s-1)*opts.dtSeconds;
 
-% Λόγοι ανά διέλευση ως λόγος μέσων (αποφεύγει το 0/0)· HOF: TR 36.839 Ορ. 4.
-iRate = find(strcmp(policyMetrics, 'TotalRate_Mbps'), 1);
-iSpec = find(strcmp(policyMetrics, 'Spectrum_MHz'), 1);
-specEff = pol(:,:,iRate) ./ pol(:,:,iSpec);
-specEff(~isfinite(specEff)) = NaN;
-pol(:,:,end+1) = specEff;
-policyMetrics{end+1} = 'SpectralEff_bpsHz';
+        % --- Δορυφόροι: όσοι είναι πάνω από τον ορίζοντα του κέντρου ---
+        satEcef = walkerEcef(walker, t);
+        elC = satElevationDeg(satEcef, centerEcef, centerUp);
+        act = elC >= 0;
+        sat_geo = nan(numSatsAll, 3);
+        [sLat, sLon, sAlt] = ecef2geodetic(wgs84, satEcef(act,1), satEcef(act,2), satEcef(act,3));
+        sat_geo(act,:) = [sLat sLon sAlt];
 
-iHo = find(strcmp(policyMetrics, 'HoRate_perUserMin'), 1);
-iPp = find(strcmp(policyMetrics, 'PingPongRate_perUserMin'), 1);
-ppFrac = pol(:,:,iPp) ./ pol(:,:,iHo);
-ppFrac(~isfinite(ppFrac)) = NaN;
-pol(:,:,end+1) = ppFrac;
-policyMetrics{end+1} = 'PingPongFrac';
+        % --- Χρήστες ---
+        user_geo = zeros(numUsers, 3);
+        [user_geo(:,1), user_geo(:,2)] = reckon(bsCenterGeo(1), bsCenterGeo(2), ...
+            hypot(user_xy(:,1), user_xy(:,2)), atan2d(user_xy(:,1), user_xy(:,2)), wgs84);
+        user_geo(:,3) = ueHeightM;
+        checksRun = checksRun + 1;
+        validateUserState(user_geo, bsImageGeo, wgs84, ueHeightM, d2dMinM, d2dMaxM, ...
+            userRMinM, s);
 
-iHof = find(strcmp(policyMetrics, 'HoFailRate_perUserMin'), 1);
-hofFrac = pol(:,:,iHof) ./ (pol(:,:,iHof) + pol(:,:,iHo));
-hofFrac(~isfinite(hofFrac)) = NaN;
-pol(:,:,end+1) = hofFrac;
-policyMetrics{end+1} = 'HoFailFrac';
+        prevDecisionState = decisionState;
+        [bestNodeVec, bestNodeTypeVec, bestDistanceVec, bestPathLossVec, ...
+            bestSinrDbVec, capacityMbpsVec, bestElevationDegVec, ...
+            nodePowerWattsVec, energyPerBitUJVec, ...
+            bestBsSinrDbVec, bestBsDistanceVec, bestBsPathLossVec, ...
+            satSlantRangeVec, satElevationVec, satPathLossVec, satSinrDbVec, ...
+            channelState, networkEnergy, serviceStateVec, throughputMbpsVec, ...
+            bsReasonVec, satReasonVec, policyKpis, decisionState] = ...
+            simulateScenario(cell_geo, user_geo, sat_geo, wgs84, simParameters, ...
+                             satParameters, channelState, prevDecisionState);
+
+        % --- Handovers: ιστορικό, έκβαση των ανοιχτών, νέες εντολές ---
+        slot = mod(s-1, hoHistW) + 1;
+        hoHist.Bs(slot,:,:)   = channelState.FiltSinrBs_dB;
+        hoHist.Sat(slot,:,:)  = channelState.FiltSinrSat_dB;
+        hoHist.Elev(slot,:,:) = channelState.SatElev_deg;
+        hoHist.Dist           = channelState.BsDist_m;
+        [EV, openEv] = closeHandoverEvents(EV, openEv, hoLogPolicies, decisionState, s, opts.dtSeconds);
+        if ~isempty(prevDecisionState)
+            [evNum, evStr, nGate, evSeq] = logHandoverEvents(hoLogPolicies, prevDecisionState, ...
+                decisionState, hoHist, hoHistW, s, opts.dtSeconds, numUsers);
+            gateChecksRun = gateChecksRun + nGate;
+            [EV, openEv] = addHandoverEvents(EV, openEv, evNum, evStr, evSeq, s);
+        end
+
+        % --- Δείκτες πολιτικών του βήματος ---
+        for pI = 1:numPolicy
+            ps = policyKpis.(policyNames{pI});
+            for mI = 1:numPolicyMetric
+                v = ps.(policyMetrics{mI});
+                if isfinite(v)
+                    cSum(pI,mI) = cSum(pI,mI) + v;
+                    cCnt(pI,mI) = cCnt(pI,mI) + 1;
+                end
+            end
+        end
+
+        % --- Φορτίο κόμβου ---
+        [~, ~, nodeGrp] = unique(bestNodeVec);
+        nodeCount   = accumarray(nodeGrp(:), 1);
+        nodeLoadVec = nodeCount(nodeGrp(:));
+        nodeLoadVec(bestNodeTypeVec == "Outage") = 0;
+
+        validateOutputs(bestNodeTypeVec, capacityMbpsVec, throughputMbpsVec, ...
+            nodeLoadVec, bestSinrDbVec, s);
+
+        % --- Κατάσταση ζεύξης και κόστος διακοπής (TR 38.821 §7.3.2.1.1) ---
+        linkStateVec      = repmat("Stable", numUsers, 1);
+        interruptionMsVec = zeros(numUsers,1);
+        for u = 1:numUsers
+            curr = bestNodeVec(u);
+            prev = prevServingNode(u);
+            if curr == "None"
+                linkStateVec(u) = "Outage";
+            elseif prev ~= "" && prev ~= "None" && curr ~= prev
+                linkStateVec(u) = "InTransition";
+                interruptionMsVec(u) = 2 * (2*bestDistanceVec(u)/cLight) * 1e3;
+            end
+        end
+        prevServingNode = bestNodeVec;
+        lostFraction = min(interruptionMsVec/1e3/opts.dtSeconds, 1);
+        deliveredMbpsVec = throughputMbpsVec .* (1 - lostFraction);
+
+        % --- Δείκτες της εκτέλεσης ---
+        served = bestNodeTypeVec ~= "Outage";
+        kv = [sum(capacityMbpsVec(served), 'omitnan'), sum(bestSinrDbVec(served), 'omitnan'), ...
+              sum(serviceStateVec == "Served"), sum(bestNodeTypeVec == "Satellite"), ...
+              networkEnergy.BitPerJouleRf];
+        kn = [sum(served & isfinite(capacityMbpsVec)), sum(served & isfinite(bestSinrDbVec)), ...
+              numUsers, numUsers, isfinite(networkEnergy.BitPerJouleRf)];
+        kv(~isfinite(kv)) = 0;
+        acc.kpiSum = acc.kpiSum + kv;
+        acc.kpiCnt = acc.kpiCnt + kn;
+
+        % --- Γραμμές του dataset ---
+        if fullRes || mod(s-1, opts.datasetStride) == 0
+            idx = rowPtr + (1:numUsers);
+            numBuf(idx,:) = [repmat(s,numUsers,1), repmat(t,numUsers,1), ...
+                (1:numUsers)', repmat(numUsers,numUsers,1), ...
+                user_geo(:,1), user_geo(:,2), walkAzimuthDeg, ...
+                bestDistanceVec, bestPathLossVec, bestSinrDbVec, capacityMbpsVec, ...
+                bestElevationDegVec, nodePowerWattsVec, energyPerBitUJVec, nodeLoadVec, ...
+                deliveredMbpsVec, interruptionMsVec, ...
+                bestBsSinrDbVec, bestBsDistanceVec, bestBsPathLossVec, ...
+                satSinrDbVec, satElevationVec, satSlantRangeVec, satPathLossVec];
+            strBuf(idx,:) = [bestNodeVec, bestNodeTypeVec, serviceStateVec, ...
+                bsReasonVec, satReasonVec, linkStateVec];
+            rowPtr = rowPtr + numUsers;
+        end
+
+        % --- Στιγμιότυπο αναφοράς: μέγιστη ανύψωση στο πρώτο τμήμα ---
+        if fullRes && max(elC) > refBestElev
+            refBestElev = max(elC);
+            refSnapshot = struct('user_geo',user_geo,'sat_geo',sat_geo(act,:), ...
+                'bestNodeVec',bestNodeVec,'bestNodeTypeVec',bestNodeTypeVec, ...
+                'bestDistanceVec',bestDistanceVec,'bestPathLossVec',bestPathLossVec, ...
+                'bestSinrDbVec',bestSinrDbVec,'capacityMbpsVec',capacityMbpsVec, ...
+                'bestElevationDegVec',bestElevationDegVec, ...
+                'nodePowerWattsVec',nodePowerWattsVec,'energyPerBitUJVec',energyPerBitUJVec, ...
+                'Time_s', t);
+        end
+
+        % --- Κίνηση χρηστών προς το επόμενο βήμα ---
+        [user_xy, walkAzimuthDeg] = moveUsers(user_xy, walkAzimuthDeg, stepM, ...
+            wrapLatticeM, siteImgXY, userRMinM);
+    end
+    s = sEnd + 1;
+
+    % -- Τέλος τμήματος: δείκτες, εγγραφή, σημείο ελέγχου --
+    acc.polSum = acc.polSum + cSum;
+    acc.polCnt = acc.polCnt + cCnt;
+    chunkPol(chunkIdx,:,:) = cSum ./ max(cCnt, 1) + 0./(cCnt > 0);   % NaN χωρίς τιμές
+
+    numBuf = numBuf(1:rowPtr,:);
+    strBuf = strBuf(1:rowPtr,:);
+    if fullRes
+        refChunkTable = buildRunTable(numBuf, strBuf);
+    end
+    keep = mod(numBuf(:,1) - 1, opts.datasetStride) == 0;
+    chunkRows = buildRunTable(numBuf(keep,:), strBuf(keep,:));
+    if lastRowStep == 0
+        writetable(chunkRows, opts.datasetPath);
+    else
+        writetable(chunkRows, opts.datasetPath, 'WriteMode', 'append');
+    end
+    totalRows = totalRows + height(chunkRows);
+    if height(chunkRows) > 0
+        lastRowStep = chunkRows.Step(end);
+    end
+    clear chunkRows numBuf strBuf;
+
+    elapsedS = toc(tWall);
+    doneFrac = (s - st0) / max(numSteps - st0 + 1, 1);
+    fprintf(['  t = %6.0f / %.0f s | rows %8d | HO events %7d | mean UE rate %6.2f Mbps | ' ...
+             'on NTN %5.1f%% | %.1f min elapsed, ~%.1f min left\n'], ...
+        (s-1)*opts.dtSeconds, opts.simDurationS, totalRows, EV.n, ...
+        acc.kpiSum(1)/max(acc.kpiCnt(1),1), 100*acc.kpiSum(4)/max(acc.kpiCnt(4),1), ...
+        elapsedS/60, elapsedS/60*(1 - doneFrac)/max(doneFrac, eps));
+
+    ckpt = struct('s', s, 'rngState', rng, 'user_xy', user_xy, ...
+        'walkAzimuthDeg', walkAzimuthDeg, 'channelState', channelState, ...
+        'decisionState', decisionState, 'prevServingNode', prevServingNode, ...
+        'hoHist', hoHist, 'acc', acc, 'chunkPol', chunkPol, 'EV', EV, 'openEv', openEv, ...
+        'totalRows', totalRows, 'lastRowStep', lastRowStep, 'checksRun', checksRun, ...
+        'gateChecksRun', gateChecksRun, 'refSnapshot', refSnapshot, ...
+        'refChunkTable', refChunkTable, 'refBestElev', refBestElev, ...
+        'opts', opts, 'mlGateSha256', mlGateSha256);
+    save(checkpointPath, 'ckpt', '-v7.3');
+    clear ckpt;
+end
+
+%% ------------------ Μέσοι όροι της εκτέλεσης ανά πολιτική ------------------
+polMean = acc.polSum ./ max(acc.polCnt, 1) + 0./(acc.polCnt > 0);   % NaN χωρίς τιμές
+[polMean3, policyMetricsAll] = addDerivedMetrics(reshape(polMean, 1, numPolicy, numPolicyMetric), policyMetrics);
+polMean = reshape(polMean3, numPolicy, []);
+[chunkPolAll, ~] = addDerivedMetrics(chunkPol, policyMetrics);
+policyMetrics = policyMetricsAll;
 numPolicyMetric = numel(policyMetrics);
 
-polPassID = repelem((1:numPasses)', numPolicy, 1);
-polName   = repmat(string(policyNames(:)), numPasses, 1);
-polVals   = zeros(numPasses*numPolicy, numPolicyMetric);
-r = 0;
-for n = 1:numPasses
-    for pI = 1:numPolicy
-        r = r + 1;
-        polVals(r,:) = reshape(pol(n,pI,:), 1, []);
-    end
-end
-policyTable = array2table(polVals, 'VariableNames', policyMetrics);
-policyTable = addvars(policyTable, polPassID, polName, 'Before', 1, ...
-    'NewVariableNames', {'PassID','Policy'});
+policyTable = array2table(polMean, 'VariableNames', policyMetrics);
+policyTable = addvars(policyTable, string(policyNames(:)), 'Before', 1, 'NewVariableNames', {'Policy'});
 
-% Ζεύγη (πολιτική, βάση).
+% Εξέλιξη ανά τμήμα (ChunkID x πολιτική), για τα γραφήματα χρονικής εξέλιξης.
+cId  = repelem((1:numChunks)', numPolicy, 1);
+cEnd = min(cId*chunkSteps, numSteps)*opts.dtSeconds;
+cPol = repmat(string(policyNames(:)), numChunks, 1);
+cVal = reshape(permute(chunkPolAll, [2 1 3]), numChunks*numPolicy, []);
+chunkTable = array2table(cVal, 'VariableNames', policyMetrics);
+chunkTable = addvars(chunkTable, cId, cEnd, cPol, 'Before', 1, ...
+    'NewVariableNames', {'ChunkID','ChunkEnd_s','Policy'});
+
+% Συγκρίσεις (πολιτική, βάση): διαφορά των μέσων όρων της εκτέλεσης.
 compNames = {'Actual','TerrestrialOnly'; 'Actual','SatelliteOnly'; ...
              'ActualMLB','Actual'; 'TerrestrialOnlyMLB','TerrestrialOnly'; ...
-             'ActualMLB','TerrestrialOnlyMLB'};
+             'ActualMLB','TerrestrialOnlyMLB'; ...
+             'MultiConn','Actual'; 'MultiConn','TerrestrialOnly'; 'MultiConn','SatelliteOnly'};
 if hasMlGate
     compNames = [compNames; {'ActualML','Actual'; 'ActualMLBML','ActualMLB'; ...
-                             'ActualMLBML','Actual'}];
+                             'ActualMLBML','Actual'; 'MultiConnML','MultiConn'}];
 end
-compIdx = zeros(size(compNames));
-for c = 1:numel(compNames)
-    compIdx(c) = find(strcmp(policyNames, compNames{c}), 1);
-end
-nComp   = size(compIdx,1);
-pairPolicy   = strings(nComp*numPolicyMetric,1);
-pairBaseline = strings(nComp*numPolicyMetric,1);
-pairMetric   = strings(nComp*numPolicyMetric,1);
-pairN        = zeros(nComp*numPolicyMetric,1);
-pairMean     = nan(nComp*numPolicyMetric,1);
-pairHw       = nan(nComp*numPolicyMetric,1);
-pairRelPct   = nan(nComp*numPolicyMetric,1);
-pairBaseMean = nan(nComp*numPolicyMetric,1);
-pairWinFrac  = nan(nComp*numPolicyMetric,1);
+nComp = size(compNames,1);
+nRow  = nComp*numPolicyMetric;
+pairPolicy = strings(nRow,1); pairBaseline = strings(nRow,1); pairMetric = strings(nRow,1);
+pairPolMean = nan(nRow,1); pairBaseMean = nan(nRow,1); pairDiff = nan(nRow,1); pairRelPct = nan(nRow,1);
 q = 0;
 for c = 1:nComp
+    iP = find(strcmp(policyNames, compNames{c,1}), 1);
+    iB = find(strcmp(policyNames, compNames{c,2}), 1);
     for mI = 1:numPolicyMetric
-        valPol  = pol(:,compIdx(c,1),mI);
-        valBase = pol(:,compIdx(c,2),mI);
-        d = valPol - valBase;
-        ok = isfinite(d);
-        d = d(ok);
         q = q + 1;
-        pairPolicy(q)   = string(policyNames{compIdx(c,1)});
-        pairBaseline(q) = string(policyNames{compIdx(c,2)});
-        pairMetric(q)   = string(policyMetrics{mI});
-        pairN(q)        = numel(d);
-        if numel(d) >= 2
-            pairMean(q)    = mean(d);
-            pairHw(q)      = 1.96*std(d)/sqrt(numel(d));
-            baseMean       = mean(valBase(ok), 'omitnan');
-            pairBaseMean(q) = baseMean;
-            if abs(baseMean) > eps
-                pairRelPct(q) = 100*mean(d)/abs(baseMean);
-            end
-            pairWinFrac(q) = mean(d > 0);
+        pairPolicy(q)   = compNames{c,1};
+        pairBaseline(q) = compNames{c,2};
+        pairMetric(q)   = policyMetrics{mI};
+        pairPolMean(q)  = polMean(iP,mI);
+        pairBaseMean(q) = polMean(iB,mI);
+        pairDiff(q)     = polMean(iP,mI) - polMean(iB,mI);
+        if abs(pairBaseMean(q)) > eps
+            pairRelPct(q) = 100*pairDiff(q)/abs(pairBaseMean(q));
         end
     end
 end
-pairedTable = table(pairPolicy, pairBaseline, pairMetric, pairN, pairMean, pairHw, ...
-    pairMean - pairHw, pairMean + pairHw, pairBaseMean, pairRelPct, pairWinFrac, ...
-    'VariableNames', {'Policy','Baseline','Metric','NumPasses','MeanDiff','CI95HalfWidth', ...
-                      'CI95Low','CI95High','BaselineMean','RelDiffPct','FracPassesPositive'});
+pairedTable = table(pairPolicy, pairBaseline, pairMetric, pairPolMean, pairBaseMean, ...
+    pairDiff, pairRelPct, 'VariableNames', ...
+    {'Policy','Baseline','Metric','PolicyMean','BaselineMean','MeanDiff','RelDiffPct'});
 
-fprintf('\n  Policies on the same passes (%d passes, mean over passes)\n', numPasses);
-iPpFrac = find(strcmp(policyMetrics, 'PingPongFrac'), 1);
-iRlf = find(strcmp(policyMetrics, 'RlfRate_perUserMin'), 1);
+simulatedTimeS = numSteps*opts.dtSeconds;
+fprintf('\n  Policies on the same channel (mean over the whole run, %.0f s, %d UEs)\n', ...
+    simulatedTimeS, numUsers);
+iHo      = find(strcmp(policyMetrics, 'HoRate_perUserMin'), 1);
+iPpFrac  = find(strcmp(policyMetrics, 'PingPongFrac'), 1);
+iRlf     = find(strcmp(policyMetrics, 'RlfRate_perUserMin'), 1);
 iHofFrac = find(strcmp(policyMetrics, 'HoFailFrac'), 1);
 iSatFrac = find(strcmp(policyMetrics, 'FracSatellite'), 1);
 fprintf('    %-18s %12s %12s %12s %10s %14s %10s %14s %10s\n', 'Policy', 'Thr. [Mbps]', 'SE target', 'No link', ...
     'On NTN', 'HO/UE/min', 'Ping-pong', 'RLF/UE/min', 'HOF ratio');
 for pI = 1:numPolicy
-    hoM = mean(pol(:,pI,iHo),'omitnan');
     fprintf('    %-18s %12.2f %11.1f%% %11.2f%% %9.1f%% %14.3f %9.1f%% %14.3f %9.1f%%\n', policyNames{pI}, ...
-        mean(pol(:,pI,2),'omitnan'), 100*mean(pol(:,pI,3),'omitnan'), ...
-        100*mean(pol(:,pI,5),'omitnan'), 100*mean(pol(:,pI,iSatFrac),'omitnan'), hoM, ...
-        100*mean(pol(:,pI,iPpFrac),'omitnan'), mean(pol(:,pI,iRlf),'omitnan'), ...
-        100*mean(pol(:,pI,iHofFrac),'omitnan'));
+        polMean(pI,2), 100*polMean(pI,3), 100*polMean(pI,5), 100*polMean(pI,iSatFrac), ...
+        polMean(pI,iHo), 100*polMean(pI,iPpFrac), polMean(pI,iRlf), 100*polMean(pI,iHofFrac));
 end
-fprintf('\n    Paired differences per pass (policy minus baseline), mean ± 95%% CI:\n');
+fprintf('\n    Differences of the run means (policy minus baseline):\n');
 for q = 1:height(pairedTable)
-    signif = ternary(pairedTable.CI95Low(q) > 0 || pairedTable.CI95High(q) < 0, ...
-        '', '   [CI includes 0]');
-    fprintf('    %-18s - %-18s %-26s %+10.4f ± %.4f (%+6.1f%%, positive in %4.1f%% of passes)%s\n', ...
-        pairedTable.Policy(q), pairedTable.Baseline(q), pairedTable.Metric(q), pairedTable.MeanDiff(q), ...
-        pairedTable.CI95HalfWidth(q), pairedTable.RelDiffPct(q), ...
-        100*pairedTable.FracPassesPositive(q), signif);
+    fprintf('    %-18s - %-18s %-26s %+10.4f (%+6.1f%%)\n', pairedTable.Policy(q), ...
+        pairedTable.Baseline(q), pairedTable.Metric(q), pairedTable.MeanDiff(q), ...
+        pairedTable.RelDiffPct(q));
 end
 fprintf('\n');
-
 if hasMlGate
     fprintf('  ML handover gate: features identical to the logged ones in %d handover decisions\n', ...
         gateChecksRun);
 end
 
-%% ------------------ Καμπύλη σύγκλισης ------------------
-convMat = vertcat(convRows{1:numPasses});
-convVarNames = [{'PassID','CumulativeRows'}, ...
-    strcat('Mean_', kpiNames), strcat('RelCI_', kpiNames)];
-convTable = array2table(convMat, 'VariableNames', convVarNames);
-
-%% ------------------ Ακρίβεια στο τέλος της εκτέλεσης ------------------
-% Αν ο στόχος CI πιάστηκε, και από ποια διέλευση ισχύει αδιάλειπτα.
-tolVec = opts.ciTolerance * ones(1,numKpi);
-tolVec(kpiIsFraction) = opts.ciToleranceFrac;
-hwMat = convMat(:, end-numKpi+1:end);
-withinTarget = all(hwMat(:,kpiHasTarget) < tolVec(kpiHasTarget), 2);
-lastHw = hwMat(end,:);
-ciTargetMet = withinTarget(end);
-ciTargetFromPass = NaN;
-if ciTargetMet
-    ciTargetFromPass = find(~withinTarget, 1, 'last') + 1;
-    if isempty(ciTargetFromPass), ciTargetFromPass = 1; end
-end
-
 %% ------------------ Σύνοψη ------------------
-simulatedTimeS = numPasses * opts.passWindowS;
 summary = struct();
-summary.numPasses        = numPasses;
-summary.numRows          = totalRows;
-summary.simulatedTime_s  = simulatedTimeS;
-summary.ciTargetMet      = ciTargetMet;
-summary.ciTargetFromPass = ciTargetFromPass;
-summary.checksRun        = checksRun;
+summary.simulatedTime_s = simulatedTimeS;
+summary.numSteps        = numSteps;
+summary.numUsers        = numUsers;
+summary.numRows         = totalRows;
+summary.checksRun       = checksRun;
+summary.minMaxSatElevation_deg = minMaxElevDeg;
+kpiMean = acc.kpiSum ./ max(acc.kpiCnt, 1);
 for k = 1:numKpi
-    summary.(kpiNames{k}) = mean(passKpi(1:numPasses,k), 'omitnan');
-    summary.(['CI95_' kpiNames{k}]) = lastHw(k);
+    summary.(kpiNames{k}) = kpiMean(k);
 end
-
-fprintf('\n--- Summary ---\n');
-if ciTargetMet
-    fprintf('  Precision target: MET with %d passes (continuously within target from pass %d on)\n', ...
-        numPasses, ciTargetFromPass);
-else
-    fprintf('  Precision target: NOT met with %d passes (largest CI half-width %.4f). Increase numPasses.\n', ...
-        numPasses, max(lastHw(kpiHasTarget)));
-end
+fprintf('\n--- Summary (mean over the whole run) ---\n');
 for k = 1:numKpi
-    if kpiIsFraction(k)
-        fprintf('    %-20s %10.4f  (95%% CI ±%.4f)%s\n', kpiNames{k}, ...
-            mean(passKpi(1:numPasses,k),'omitnan'), lastHw(k), ternary(kpiHasTarget(k),'',' [no target]'));
-    else
-        fprintf('    %-20s %10.4f  (95%% CI ±%.2f%%)%s\n', kpiNames{k}, ...
-            mean(passKpi(1:numPasses,k),'omitnan'), 100*lastHw(k), ternary(kpiHasTarget(k),'',' [no target]'));
-    end
+    fprintf('    %-20s %10.4f\n', kpiNames{k}, kpiMean(k));
 end
-fprintf('  Passes: %d | simulated time: %.0f s (%.2f h)\n', ...
-    numPasses, simulatedTimeS, simulatedTimeS/3600);
+fprintf('  Simulated time: %.0f s (%.2f h) | %d UEs | wall time %.1f min\n', ...
+    simulatedTimeS, simulatedTimeS/3600, numUsers, toc(tWall)/60);
 fprintf('  Dataset rows: %d -> %s\n', totalRows, opts.datasetPath);
 fprintf('  UE state checks: %d steps, all passed\n', checksRun);
 
-%% ------------------ Πίνακας της διέλευσης αναφοράς ------------------
 if ~isempty(fieldnames(refSnapshot))
-    fprintf('\n--- Reference pass, instant of peak elevation ---\n');
+    fprintf('\n--- Reference instant (highest satellite elevation in the first %g s, t = %.1f s) ---\n', ...
+        opts.chunkS, refSnapshot.Time_s);
     printUserTable(size(refSnapshot.user_geo,1), refSnapshot.bestNodeVec, refSnapshot.bestNodeTypeVec, ...
         refSnapshot.bestDistanceVec, refSnapshot.bestPathLossVec, refSnapshot.bestSinrDbVec, ...
         refSnapshot.capacityMbpsVec, refSnapshot.bestElevationDegVec, ...
@@ -759,9 +761,8 @@ end
 
 %% ------------------ Αποθήκευση και γραφήματα ------------------
 % Αποτελέσματα + plotInfo για την plotResults· το dataset μόνο με SHA-256.
-plotInfo = struct('numPasses', numPasses, 'ciTolerance', opts.ciTolerance, ...
-    'ciToleranceFrac', opts.ciToleranceFrac, 'kpiNames', {kpiNames}, ...
-    'kpiIsFraction', kpiIsFraction, 'kpiHasTarget', kpiHasTarget, ...
+plotInfo = struct('simDurationS', simulatedTimeS, 'numUsers', numUsers, 'chunkS', opts.chunkS, ...
+    'walker', [opts.walkerT opts.walkerP opts.walkerF], 'kpiNames', {kpiNames}, ...
     'mlbMaxOffsetDb', opts.mlbMaxOffsetDb, 'pingPongMtsS', opts.pingPongMtsS, ...
     'rlfQoutDb', opts.rlfQoutDb, 'rlfQinDb', opts.rlfQinDb, 'rlfT310Ms', opts.rlfT310Ms, ...
     'hysteresisDb', opts.hysteresisDb, 'timeToTriggerMs', opts.timeToTriggerMs, ...
@@ -770,27 +771,21 @@ plotInfo = struct('numPasses', numPasses, 'ciTolerance', opts.ciTolerance, ...
     'cellGeo', cell_geo, 'numCells', numCells, 'bsIsdM', opts.bsIsdM, ...
     'cellBoresightDeg', simParameters.CellBoresightDeg);
 if hasMlGate
-    plotInfo.gate = struct('NumTrees', mlGateInfo.NumTrees, 'Threshold', mlGateInfo.Threshold);
+    gType = 'RF'; gHidden = NaN;
+    if isfield(mlGateInfo, 'Type')
+        gType = 'LSTM'; gHidden = mlGateInfo.Hidden;
+    end
+    plotInfo.gate = struct('Type', gType, 'NumTrees', mlGateInfo.NumTrees, 'Hidden', gHidden, ...
+        'Threshold', mlGateInfo.Threshold);
 end
-save(resultsMat, 'refPassTable', 'convTable', 'policyTable', 'pairedTable', 'summary', 'plotInfo');
+save(resultsMat, 'refChunkTable', 'chunkTable', 'policyTable', 'pairedTable', 'summary', 'plotInfo');
 fprintf('\n');
 outFiles = [{resultsMat}, plotResults(resultsMat, opts.outputDir)];
 
-%% ------------------ Versioning ------------------
-runParams = struct();
-runParams.dtSeconds        = opts.dtSeconds;
-runParams.ueSpeedKmh       = opts.ueSpeedKmh;
-runParams.ueSpeed_mps      = ueSpeedMps;
-runParams.stepDisplacement_m = ueSpeedMps*opts.dtSeconds;
-runParams.passWindow_s     = opts.passWindowS;
-runParams.numPasses        = numPasses;
-runParams.simulatedTime_s  = simulatedTimeS;
-runParams.numRows          = totalRows;
-runParams.datasetPath      = opts.datasetPath;
-runParams.datasetBytes     = dir(opts.datasetPath).bytes;
-runParams.datasetSha256    = fileSha256(opts.datasetPath);
-saveHandoverEvents(hoEventCells(1:numPasses), opts.handoverEventsPath, struct( ...
-    'dtSeconds', opts.dtSeconds, 'passWindowS', opts.passWindowS, ...
+%% ------------------ Handovers: κλείσιμο και αποθήκευση ------------------
+EV = finishOpenEvents(EV, openEv, numSteps, opts.dtSeconds);
+saveHandoverEvents(EV, opts.handoverEventsPath, struct( ...
+    'dtSeconds', opts.dtSeconds, 'simDurationS', simulatedTimeS, 'numUsers', numUsers, ...
     'pingPongMtsS', opts.pingPongMtsS, ...
     'pingPongMaxStay_s', max(1, ceil(opts.pingPongMtsS/opts.dtSeconds - 1e-9) - 1)*opts.dtSeconds, ...
     'hysteresisDb', opts.hysteresisDb, ...
@@ -798,19 +793,27 @@ saveHandoverEvents(hoEventCells(1:numPasses), opts.handoverEventsPath, struct( .
     'rlfQoutDb', opts.rlfQoutDb, 'rlfQinDb', opts.rlfQinDb, 'rlfT310Ms', opts.rlfT310Ms, ...
     'rlfN310', opts.rlfN310, 'rlfN311', opts.rlfN311, ...
     'policies', {hoLogPolicies}));
+
+%% ------------------ Versioning ------------------
+runParams = struct();
+runParams.dtSeconds        = opts.dtSeconds;
+runParams.ueSpeedKmh       = opts.ueSpeedKmh;
+runParams.ueSpeed_mps      = ueSpeedMps;
+runParams.stepDisplacement_m = stepM;
+runParams.simulatedTime_s  = simulatedTimeS;
+runParams.numSteps         = numSteps;
+runParams.numUsers         = numUsers;
+runParams.chunk_s          = opts.chunkS;
+runParams.numRows          = totalRows;
+runParams.datasetPath      = opts.datasetPath;
+runParams.datasetBytes     = dir(opts.datasetPath).bytes;
+runParams.datasetSha256    = fileSha256(opts.datasetPath);
 runParams.handoverEventsPath   = opts.handoverEventsPath;
-runParams.handoverEvents       = sum(cellfun(@(e) numel(e.PassID), hoEventCells(1:numPasses)));
+runParams.handoverEvents       = EV.n;
 runParams.handoverEventsSha256 = fileSha256(opts.handoverEventsPath);
 runParams.datasetStride    = opts.datasetStride;
 runParams.datasetSampling_s = opts.datasetStride*opts.dtSeconds;
-runParams.durationRule     = 'fixed number of passes (numPasses); CI reported only';
-runParams.geometryGrid     = opts.geometryGrid;
-runParams.ciTargetMet      = ciTargetMet;
-runParams.ciTargetFromPass = ciTargetFromPass;
-runParams.ciTolerance      = opts.ciTolerance;
-runParams.ciToleranceFrac  = opts.ciToleranceFrac;
-runParams.ciTargetKpis     = strjoin(kpiNames(kpiHasTarget), ', ');
-runParams.ciHalfWidthFinal = lastHw;
+runParams.durationRule     = 'one continuous run of simDurationS with numUsers UEs; results = mean over the run (Aggarwal et al., ICSigSys 2026)';
 runParams.hysteresis_dB    = opts.hysteresisDb;
 runParams.timeToTrigger_ms = opts.timeToTriggerMs;
 runParams.pingPongMts_s    = opts.pingPongMtsS;
@@ -835,19 +838,17 @@ runParams.mlGateChecks     = gateChecksRun;
 runParams.policies         = strjoin(policyNames, ', ');
 runParams.policyMetrics    = strjoin(policyMetrics, ', ');
 runParams.rngSeed          = opts.rngSeed;
-runParams.rngScheme        = 'rng(rngSeed+passIdx, twister) at the start of each pass; passes run in parallel batches and are written in order';
-runParams.numWorkers       = numWorkers;
+runParams.rngScheme        = 'rng(rngSeed, twister) once at t = 0; the generator state is saved in every checkpoint';
 runParams.checksRun        = checksRun;
-runParams.userArea         = 'uniform over the cells of the sites (TR 38.901 Table 7.2-1)';
+runParams.userArea         = 'uniform over the cells of the sites (TR 38.901 Table 7.2-1); wrap-around keeps the UEs in the layout';
 runParams.userMinDistBs_m  = userRMinM;
-runParams.userMaxDistNearestBs_m = userRMaxM;
-runParams.maxWalkPerPass_m = maxWalkM;
+runParams.userMobility     = 'straight line at 3 km/h in a uniformly random direction (M.2412-0 §8.4); a new random direction when the next step would come closer than userMinDistBs_m to a site';
 runParams.d2dRange_m       = [d2dMinM d2dMaxM];
-runParams.numUsersRange    = numUsersRange;
 runParams.ueHeight_m       = ueHeightM;
-runParams.inclination_deg  = inclDeg;
-runParams.raanBase_deg     = rad2deg(raanBase);
-runParams.raanSpan_deg     = rad2deg(raanSpanRad);
+runParams.walker           = struct('T', opts.walkerT, 'P', opts.walkerP, 'F', opts.walkerF, ...
+    'inclination_deg', inclDeg, 'altitude_m', satAltitude, ...
+    'minMaxElevation_deg', minMaxElevDeg, ...
+    'source', 'TR 38.821 §6.1.4.2 Option-1 (reference constellation); T/P/F = smallest T with a satellite >= 20 deg over the whole area for the whole run (computed by the study)');
 runParams.omegaEarth_rads  = omegaEarth;
 runParams.semiMajorAxis_m  = a;
 runParams.satAltitude_m    = satAltitude;
@@ -861,10 +862,6 @@ runParams.cellSite         = simParameters.CellSite;
 runParams.cellBoresight_deg = simParameters.CellBoresightDeg;
 runParams.bsAntenna        = simParameters.BsAntenna;
 runParams.bsIsd_m          = opts.bsIsdM;
-runParams.numSats          = opts.numSats;
-runParams.satSpacing_s     = satSpacingS;
-runParams.satSpacing_deg   = rad2deg(meanMotion*satSpacingS);
-runParams.zenithVisibility_s = 2*halfVisS;
 runParams.satFreqReuse     = opts.satFreqReuse;
 runParams.terrestrial      = struct('CarrierFrequency_Hz', simParameters.CarrierFrequency, ...
     'TxPower_dBm', simParameters.TxPower, 'AntennaGain_dBi', simParameters.AntennaGain, ...
@@ -877,8 +874,7 @@ runParams.terrestrial.Power = simParameters.Power;
 runParams.satellite        = satParameters;
 runParams.sources          = struct( ...
     'timeStep',   'L1->L3 measurement period 200 ms (TR 36.839 Table 5.3.2.1, TS 38.133 Table 9.2.5.2-1)', ...
-    'duration',   'ITU-R M.2412-0 §7.1 (sufficient number of drops, confidence intervals reported); ITU-R M.2514-0 §8.2.4', ...
-    'passWindow', 'TR 38.821 Table 4.2-3 NOTE 1 (visibility time of the satellite)', ...
+    'duration',   'one continuous run of 100 000 s with 50 UEs (Aggarwal et al., ICSigSys 2026)', ...
     'ueMobility', 'ITU-R M.2412-0 §8.4 Table 5 b)/c) (3 km/h, uniformly random direction)', ...
     'validity',   'TR 38.901 §7.4.1 Table 7.4.1-1 (10 m - 5 km, h_UT 1.5-22.5 m)', ...
     'hysteresis', 'TS 38.331 §5.5.4.4 (Event A3) + §6.3.2 (Hysteresis, TimeToTrigger)', ...
@@ -888,7 +884,7 @@ runParams.sources          = struct( ...
     'measAvg',    'Clarke 1968, power autocorrelation J0(2*pi*fD*tau)^2 -> equivalent number of independent samples per step', ...
     'bsLayout',   'TR 38.901 §7.8 Table 7.8-1 (UMa: hexagonal layout, ISD 500 m, h_BS 25 m)', ...
     'satReuse',   'TR 38.821 §6.1.1.1 Table 6.1.1.1-5 (FRF Option 1 = 1 / Option 2 = 3, bandwidth per beam scaled by FRF) + Figure 6.1.1.1-2 (co-channel beams = interference)', ...
-    'satSpacing', 'design choice: the numSats satellites are exactly those of the plane visible within the window', ...
+    'constellation', 'TR 38.821 §6.1.4.2 Option-1 (reference constellation), Walker-Delta at 600 km (Set-1 LEO-600)', ...
     'mlGate',     'TS 38.300 §9.2.3.2.1 step 3 (HO decision at the source gNB) + TR 37.817 §5.3 (AI/ML mobility optimisation) + Aggarwal et al. ICSigSys 2026 (prediction of unstable HOs); ping-pong label TR 36.839 Definition 5', ...
     'mlReport',   'TS 38.331 ReportConfigNR reportInterval (ms120, ms240, ...): the report repeats while the entering condition holds');
 
@@ -899,6 +895,7 @@ if isfile(checkpointPath)
 end
 
 end
+
 
 % =====================================================================
 % Τοπικές συναρτήσεις
@@ -916,12 +913,13 @@ ratio = 2/tStepS^2 * integral(@(tau) (tStepS - tau).*rho(tau), 0, tStepS, ...
 nEff = max(1, round(1/ratio));
 end
 
-function [evNum, evStr, gateChecks] = logHandoverEvents(pols, prevDec, newDec, H, W, s, dtS, ...
-    passIdx, numUsers)
+function [evNum, evStr, gateChecks, evSeq] = logHandoverEvents(pols, prevDec, newDec, H, W, s, dtS, ...
+    numUsers)
 % Ένα δείγμα ανά εντολή HO, με χαρακτηριστικά τη στιγμή της απόφασης.
 % Outcome (TR 36.839 Ορ. 3): "HO", "HOF_T310", "HOF_TARGET".
 evNum = zeros(0, numel(handoverEventNumNames()));
 evStr = strings(0, 6);
+evSeq = zeros(0, W, 4);
 gateChecks = 0;
 tNow  = (s-1)*dtS;
 for pI = 1:numel(pols)
@@ -964,91 +962,58 @@ for pI = 1:numel(pols)
             'LoadFrom', sum(ldRho(ldNode == f)), 'LoadTo', sum(ldRho(ldNode == g)), ...
             'UsersOnFrom', sum(pN == f), 'UsersOnTo', sum(pN == g), ...
             'MlbOffset', newDec.(pol).AttemptOffset(u)));
-        % *ML: τα χαρακτηριστικά της απόφασης πρέπει να είναι ίδια bit προς bit.
+        % Ακολουθία των 2 s πριν από την απόφαση (παλαιότερο -> τρέχον βήμα).
+        seq = nan(W, 4);
+        for k = 1:W
+            lag = W - k;
+            seq(k,:) = [histMeas(H, W, s, lag, u, f), histMeas(H, W, s, lag, u, g), ...
+                        histElev(H, W, s, lag, u, f), histElev(H, W, s, lag, u, g)];
+        end
+        % *ML: ό,τι είδε το μοντέλο πρέπει να είναι ίδιο bit προς bit.
         if isfield(newDec.(pol), 'GateFeat') && any(isfinite(newDec.(pol).GateFeat(u,:)))
             gf = newDec.(pol).GateFeat(u,:);
-            if ~isequaln(gf, feat)
+            if ~isequaln(gf, [feat, reshape(seq, 1, [])])
                 error('runSimulation:GateFeatureMismatch', ...
-                    ['Pass %d, step %d, UE %d (%s): the features seen by the ML gate ' ...
+                    ['Step %d, UE %d (%s): the features seen by the ML gate ' ...
                      'differ from the logged ones (max difference %g).'], ...
-                    passIdx, s, u, pol, max(abs(gf - feat), [], 'omitnan'));
+                    s, u, pol, max(abs(gf - [feat, reshape(seq, 1, [])]), [], 'omitnan'));
             end
             gateChecks = gateChecks + 1;
         end
-        row = [passIdx, s, tNow, u, feat];
+        row = [s, tNow, u, feat];
         evNum(end+1,:) = row;                                     %#ok<AGROW>
         evStr(end+1,:) = [string(pol), f, g, prevNode, hoType, outcome]; %#ok<AGROW>
+        evSeq(end+1,:,:) = reshape(seq, 1, W, 4);                       %#ok<AGROW>
     end
 end
-end
-
-function ev = finishHandoverEvents(num, str, nodeSeq, causeSeq, dtS)
-% Τι ακολούθησε κάθε HO (μόνο για την ετικέτα): StayTo_s, NextNode ("None" =
-% outage, "" = τέλος), NextCause, Censored. Ping-pong: TR 36.839 Ορ. 5.
-n = size(num,1);
-stayTo   = nan(n,1);
-toEnd    = nan(n,1);
-censored = false(n,1);
-nextNode = strings(n,1);
-nextCause = strings(n,1);
-for i = 1:n
-    seq = nodeSeq.(char(str(i,1)))(:, num(i,4));
-    cau = causeSeq.(char(str(i,1)))(:, num(i,4));
-    s   = num(i,2);
-    nSteps = numel(seq);
-    toEnd(i) = (nSteps - s)*dtS;
-    if str(i,6) ~= "HO"
-        continue;
-    end
-    j = find(seq(s+1:end) ~= str(i,3) | cau(s+1:end) == "RLF" | cau(s+1:end) == "HOF", 1);
-    if isempty(j)
-        stayTo(i)   = (nSteps - s + 1)*dtS;
-        censored(i) = true;
-    else
-        stayTo(i)    = j*dtS;
-        nextNode(i)  = seq(s+j);
-        nextCause(i) = cau(s+j);
-    end
-end
-names = handoverEventNumNames();
-ev = struct();
-for c = 1:numel(names)
-    ev.(names{c}) = num(:,c);
-end
-ev.ReturnToPrev = logical(ev.ReturnToPrev);
-ev.Policy   = str(:,1);
-ev.FromNode = str(:,2);
-ev.ToNode   = str(:,3);
-ev.PrevNode = str(:,4);
-ev.HoType   = str(:,5);
-ev.Outcome  = str(:,6);
-ev.TimeToPassEnd_s = toEnd;
-ev.StayTo_s = stayTo;
-ev.Censored = censored;
-ev.NextNode = nextNode;
-ev.NextCause = nextCause;
 end
 
 function names = handoverEventNumNames()
-names = [{'PassID','Step','Time_s','UserID'}, handoverFeatures()];
+names = [{'Step','Time_s','UserID'}, handoverFeatures()];
 end
 
-function saveHandoverEvents(cells, path, meta)
+function saveHandoverEvents(EV, path, meta)
 % .mat (-v7), μία μεταβλητή ανά στήλη, για scipy.io.loadmat.
-cells = cells(~cellfun(@isempty, cells));
 out = struct();
-if isempty(cells)
-    return;
+names = handoverEventNumNames();
+for c = 1:numel(names)
+    out.(names{c}) = EV.Num(:,c);
 end
-fn = fieldnames(cells{1});
-for k = 1:numel(fn)
-    col = cellfun(@(e) e.(fn{k}), cells, 'UniformOutput', false);
-    col = vertcat(col{:});
-    if isstring(col)
-        col = cellstr(col);
-    end
-    out.(fn{k}) = col;
+out.ReturnToPrev = logical(out.ReturnToPrev);
+strNames = {'Policy','FromNode','ToNode','PrevNode','HoType','Outcome'};
+for c = 1:numel(strNames)
+    out.(strNames{c}) = cellstr(EV.Str(:,c));
 end
+out.TimeToRunEnd_s = EV.ToEnd;
+% Ακολουθίες των 2 s πριν από κάθε εντολή (γραμμή = handover, στήλη = βήμα).
+out.SeqSinrFrom = EV.Seq(:,:,1);
+out.SeqSinrTo   = EV.Seq(:,:,2);
+out.SeqElevFrom = EV.Seq(:,:,3);
+out.SeqElevTo   = EV.Seq(:,:,4);
+out.StayTo_s  = EV.Stay;
+out.Censored  = EV.Cens;
+out.NextNode  = cellstr(EV.Next);
+out.NextCause = cellstr(EV.NextCause);
 mf = fieldnames(meta);
 for k = 1:numel(mf)
     out.(['Meta_' mf{k}]) = meta.(mf{k});
@@ -1102,10 +1067,10 @@ end
 
 function tf = checkpointMatches(a, b)
 % Ίδιες οι παράμετροι που καθορίζουν τα αποτελέσματα (όχι π.χ. το label).
-keys = {'dtSeconds','ueSpeedKmh','passWindowS','datasetStride','rngSeed', ...
-        'numPasses','geometryGrid','datasetPath', ...
+keys = {'dtSeconds','ueSpeedKmh','simDurationS','numUsers','walkerT','walkerP','walkerF', ...
+        'chunkS','datasetStride','rngSeed','datasetPath', ...
         'hysteresisDb','timeToTriggerMs','l3FilterK','measPeriodMs','measAveraging', ...
-        'pingPongMtsS','numUsersRange','bsRings','bsIsdM','numSats','satFreqReuse', ...
+        'pingPongMtsS','bsRings','bsIsdM','satFreqReuse', ...
         'mlbMaxOffsetDb','handoverEventsPath','wrapAround','bsSectors', ...
         'rlfQoutDb','rlfQinDb','rlfT310Ms','rlfN310','rlfN311','softLosState','mlbReportPeriodMs', ...
         'mlGatePath','mlReportIntervalMs'};
@@ -1160,24 +1125,18 @@ if ~isempty(tok)
 end
 end
 
-function g = matlabMemoryGb()
-% Μνήμη της MATLAB σε GB (μόνο Windows).
-try
-    m = memory;
-    g = m.MemUsedMATLAB / 2^30;
-catch
-    g = NaN;
-end
-end
-
 function s = ternary(cond, a, b)
 if cond, s = a; else, s = b; end
 end
 
 function [G, info] = loadHandoverGate(path, reportSteps)
-% Φόρτωση μοντέλου· έλεγχος ίδιων πιθανοτήτων με το scikit-learn.
+% Φόρτωση μοντέλου (LSTM ή Random Forest)· έλεγχος ίδιων πιθανοτήτων με την Python.
 S = load(path);
 allNames = [handoverFeatures(), {'FromSat','ToSat'}];
+if isfield(S, 'Wih')
+    [G, info] = loadLstmGate(S, path, reportSteps, allNames);
+    return;
+end
 featNames = cellstr(S.FeatureNames);
 [ok, featIdx] = ismember(featNames, allNames);
 if ~all(ok)
@@ -1201,8 +1160,8 @@ if ~(maxErr <= 1e-12)
         ['handoverGatePredict differs from scikit-learn on the self-test ' ...
          'samples of %s (max difference %g).'], path, maxErr);
 end
-G = struct('Model', M, 'Threshold', double(S.Threshold_p), ...
-    'FeatIdx', featIdx(:)', 'ReportSteps', reportSteps);
+G = struct('Type', 'rf', 'Model', M, 'Threshold', double(S.Threshold_p), ...
+    'FeatIdx', featIdx(:)', 'StatIdx', [], 'ReportSteps', reportSteps);
 info = struct('Path', path, 'Sha256', fileSha256(path), ...
     'Threshold', G.Threshold, 'NumTrees', numel(M.Roots), ...
     'Features', strjoin(featNames, ', '), 'ReportSteps', reportSteps, ...
@@ -1217,280 +1176,20 @@ fprintf('    same probabilities as scikit-learn on %d self-test samples (max dif
     numel(testP), maxErr);
 end
 
-function R = runOnePass(passIdx, C)
-% Μία διέλευση· ίδιο αποτέλεσμα σειριακά ή σε worker.
-a              = C.a;
-bsCenterGeo      = C.bsCenterGeo;
-bsClusterRadiusM = C.bsClusterRadiusM;
-bsImageGeo       = C.bsImageGeo;
-bs_geo           = C.bs_geo;
-cLight           = C.cLight;
-cellRadiusM      = C.cellRadiusM;
-cell_geo         = C.cell_geo;
-d2dMaxM          = C.d2dMaxM;
-d2dMinM          = C.d2dMinM;
-ghost_geo        = C.ghost_geo;
-hoHistW          = C.hoHistW;
-hoLogPolicies    = C.hoLogPolicies;
-inclDeg          = C.inclDeg;
-maxWalkM         = C.maxWalkM;
-meanMotion       = C.meanMotion;
-numCells         = C.numCells;
-numKpi           = C.numKpi;
-numPolicy        = C.numPolicy;
-numPolicyMetric  = C.numPolicyMetric;
-numUsersRange    = C.numUsersRange;
-omegaEarth       = C.omegaEarth;
-opts             = C.opts;
-policyMetrics    = C.policyMetrics;
-policyNames      = C.policyNames;
-raanBase         = C.raanBase;
-raanOffsetFrac   = C.raanOffsetFrac;
-raanSpanRad      = C.raanSpanRad;
-satParameters    = C.satParameters;
-satUOffsetRad    = C.satUOffsetRad;
-simParameters    = C.simParameters;
-tPeakS           = C.tPeakS;
-uPeakRad         = C.uPeakRad;
-ueHeightM        = C.ueHeightM;
-ueSpeedMps       = C.ueSpeedMps;
-userRMinM        = C.userRMinM;
-wgs84            = C.wgs84;
-checksRun   = 0;
-gateChecks  = 0;
-refSnapshot = struct();
-passKpi     = nan(1, numKpi);
-
-% Ένας σπόρος ανά διέλευση (ρητά twister: οι workers έχουν άλλη προεπιλογή).
-rng(opts.rngSeed + passIdx, 'twister');
-
-% -- Χρήστες: θέση ομοιόμορφη στις κυψέλες, τυχαία κατεύθυνση (M.2412-0 §8.4) --
-nU = randi(numUsersRange);
-user_geo = zeros(nU,3);
-walkAzimuthDeg = zeros(nU,1);
-for u = 1:nU
-    [uLat, uLon, walkAzimuthDeg(u)] = randUserAndHeading(bsCenterGeo, bs_geo, ghost_geo, ...
-        reshape(bsImageGeo, [], 2), wgs84, bsClusterRadiusM + cellRadiusM, userRMinM, maxWalkM);
-    user_geo(u,:) = [uLat, uLon, ueHeightM];
-end
-numUsers = size(user_geo,1);
-
-% -- Γεωμετρία της συγκεκριμένης διέλευσης --
-if opts.geometryGrid
-    raanRad = raanBase + raanOffsetFrac(passIdx)*raanSpanRad;
-else
-    raanRad = raanBase + (2*rand()-1)*raanSpanRad;
-end
-tStart  = tPeakS - opts.passWindowS/2;
-numSteps = floor(opts.passWindowS/opts.dtSeconds) + 1;
-
-% Προδεσμευμένοι πίνακες· ο table φτιάχνεται μία φορά στο τέλος.
-nRowsPass = numSteps * numUsers;
-numBuf = zeros(nRowsPass, 25);
-strBuf = strings(nRowsPass, 6);
-rowPtr = 0;
-
-prevServingNode = strings(numUsers,1);
-channelState = [];
-decisionState = [];
-stepBitPerJouleRf = nan(numSteps,1);
-policyStepBuf = nan(numSteps, numPolicy, numPolicyMetric);
-
-% Κυκλικό ιστορικό μετρήσεων και ακολουθία εξυπηρετούντων, για τα handovers.
-hoHist = struct('Bs', nan(hoHistW, numUsers, numCells), ...
-    'Sat', nan(hoHistW, numUsers, opts.numSats), ...
-    'Elev', nan(hoHistW, numUsers, opts.numSats), 'Dist', nan(numUsers, numCells));
-hoNodeSeq = struct();
-hoCauseSeq = struct();
-for pL = hoLogPolicies
-    hoNodeSeq.(pL{1})  = strings(numSteps, numUsers);
-    hoCauseSeq.(pL{1}) = strings(numSteps, numUsers);
-end
-hoPassNum = zeros(0, numel(handoverEventNumNames()));
-hoPassStr = strings(0, 6);
-
-for s = 1:numSteps
-    t = tStart + (s-1)*opts.dtSeconds;
-    sat_geo = zeros(opts.numSats,3);
-    for k = 1:opts.numSats
-        sat_geo(k,:) = orbitPositionLla(uPeakRad + meanMotion*(t - tPeakS) + ...
-            satUOffsetRad(k), inclDeg, raanRad, a, omegaEarth, t);
-    end
-
-    % --- Έλεγχος κατάστασης χρηστών ---
-    checksRun = checksRun + 1;
-    validateUserState(user_geo, bsImageGeo, wgs84, ueHeightM, d2dMinM, d2dMaxM, ...
-        userRMinM, passIdx, s);
-
-    prevDecisionState = decisionState;
-    [bestNodeVec, bestNodeTypeVec, bestDistanceVec, bestPathLossVec, ...
-        bestSinrDbVec, capacityMbpsVec, bestElevationDegVec, ...
-        nodePowerWattsVec, energyPerBitUJVec, ...
-        bestBsSinrDbVec, bestBsDistanceVec, bestBsPathLossVec, ...
-        satSlantRangeVec, satElevationVec, satPathLossVec, satSinrDbVec, ...
-        channelState, networkEnergy, serviceStateVec, throughputMbpsVec, ...
-        bsReasonVec, satReasonVec, policyKpis, decisionState] = ...
-        simulateScenario(cell_geo, user_geo, sat_geo, wgs84, simParameters, ...
-                         satParameters, channelState, prevDecisionState);
-
-    % --- Καταγραφή handovers του βήματος ---
-    slot = mod(s-1, hoHistW) + 1;
-    hoHist.Bs(slot,:,:)   = channelState.FiltSinrBs_dB;
-    hoHist.Sat(slot,:,:)  = channelState.FiltSinrSat_dB;
-    hoHist.Elev(slot,:,:) = channelState.SatElev_deg;
-    hoHist.Dist           = channelState.BsDist_m;
-    for pL = hoLogPolicies
-        hoNodeSeq.(pL{1})(s,:)  = decisionState.(pL{1}).Node';
-        hoCauseSeq.(pL{1})(s,:) = decisionState.(pL{1}).Cause';
-    end
-    if ~isempty(prevDecisionState)
-        [evNum, evStr, nGate] = logHandoverEvents(hoLogPolicies, prevDecisionState, ...
-            decisionState, hoHist, hoHistW, s, opts.dtSeconds, passIdx, numUsers);
-        gateChecks = gateChecks + nGate;
-        hoPassNum = [hoPassNum; evNum]; %#ok<AGROW>
-        hoPassStr = [hoPassStr; evStr]; %#ok<AGROW>
-    end
-
-    % --- Δείκτες πολιτικών του βήματος ---
-    for pI = 1:numPolicy
-        ps = policyKpis.(policyNames{pI});
-        for mI = 1:numPolicyMetric
-            policyStepBuf(s, pI, mI) = ps.(policyMetrics{mI});
-        end
-    end
-
-    % --- Φορτίο κόμβου ---
-    [~, ~, nodeGrp] = unique(bestNodeVec);
-    nodeCount   = accumarray(nodeGrp(:), 1);
-    nodeLoadVec = nodeCount(nodeGrp(:));
-    nodeLoadVec(bestNodeTypeVec == "Outage") = 0;
-
-    % --- Έλεγχος συνέπειας εξόδων ---
-    validateOutputs(bestNodeTypeVec, capacityMbpsVec, throughputMbpsVec, ...
-        nodeLoadVec, bestSinrDbVec, passIdx, s);
-
-    % --- Κατάσταση ζεύξης και κόστος διακοπής (TR 38.821 §7.3.2.1.1) ---
-    linkStateVec      = repmat("Stable", numUsers, 1);
-    interruptionMsVec = zeros(numUsers,1);
-    for u = 1:numUsers
-        curr = bestNodeVec(u);
-        prev = prevServingNode(u);
-        if curr == "None"
-            linkStateVec(u) = "Outage";
-        elseif prev ~= "" && prev ~= "None" && curr ~= prev
-            linkStateVec(u) = "InTransition";
-            interruptionMsVec(u) = 2 * (2*bestDistanceVec(u)/cLight) * 1e3;
-        end
-    end
-    prevServingNode = bestNodeVec;
-
-    lostFraction = min(interruptionMsVec/1e3/opts.dtSeconds, 1);
-    deliveredMbpsVec = throughputMbpsVec .* (1 - lostFraction);
-
-    stepBitPerJouleRf(s) = networkEnergy.BitPerJouleRf;
-
-    idx = rowPtr + (1:numUsers);
-    numBuf(idx,:) = [ ...
-        repmat(passIdx,numUsers,1), repmat(s,numUsers,1), repmat(t-tStart,numUsers,1), ...
-        (1:numUsers)', repmat(numUsers,numUsers,1), ...
-        user_geo(:,1), user_geo(:,2), walkAzimuthDeg, ...
-        bestDistanceVec, bestPathLossVec, bestSinrDbVec, capacityMbpsVec, ...
-        bestElevationDegVec, nodePowerWattsVec, energyPerBitUJVec, nodeLoadVec, ...
-        deliveredMbpsVec, interruptionMsVec, ...
-        bestBsSinrDbVec, bestBsDistanceVec, bestBsPathLossVec, ...
-        satSinrDbVec, satElevationVec, satSlantRangeVec, satPathLossVec];
-    strBuf(idx,:) = [bestNodeVec, bestNodeTypeVec, serviceStateVec, ...
-        bsReasonVec, satReasonVec, linkStateVec];
-    rowPtr = rowPtr + numUsers;
-
-    % --- Στιγμιότυπο μέγιστης προσέγγισης της διέλευσης αναφοράς ---
-    if passIdx == 1 && abs(t - tPeakS) <= opts.dtSeconds/2
-        refSnapshot = struct('user_geo',user_geo,'sat_geo',sat_geo, ...
-            'bestNodeVec',bestNodeVec,'bestNodeTypeVec',bestNodeTypeVec, ...
-            'bestDistanceVec',bestDistanceVec,'bestPathLossVec',bestPathLossVec, ...
-            'bestSinrDbVec',bestSinrDbVec,'capacityMbpsVec',capacityMbpsVec, ...
-            'bestElevationDegVec',bestElevationDegVec, ...
-            'nodePowerWattsVec',nodePowerWattsVec,'energyPerBitUJVec',energyPerBitUJVec);
-    end
-
-    % --- Κίνηση χρηστών προς το επόμενο βήμα ---
-    if s < numSteps
-        stepM = ueSpeedMps * opts.dtSeconds;
-        [newLat, newLon] = reckon(user_geo(:,1), user_geo(:,2), ...
-            repmat(stepM,numUsers,1), walkAzimuthDeg, wgs84);
-        user_geo(:,1) = newLat;
-        user_geo(:,2) = newLon;
-        user_geo(:,3) = ueHeightM;
-    end
-end
-
-% -- Δείκτες της διέλευσης, σε πλήρη χρονική ανάλυση --
-servedFull = strBuf(:,2) ~= "Outage";
-passKpi(1,1) = mean(numBuf(servedFull,12), 'omitnan');   % Capacity_Mbps
-passKpi(1,2) = mean(numBuf(servedFull,11), 'omitnan');   % SINR_dB
-passKpi(1,3) = mean(strBuf(:,3) == "Served");
-passKpi(1,4) = mean(strBuf(:,2) == "Satellite");
-passKpi(1,5) = mean(stepBitPerJouleRf, 'omitnan');
-
-% Μία παρατήρηση ανά διέλευση (τα βήματα δεν είναι ανεξάρτητα).
-policyPassRow = mean(policyStepBuf, 1, 'omitnan');
-
-% -- Handovers της διέλευσης: τι ακολούθησε το καθένα --
-hoEvents = finishHandoverEvents(hoPassNum, hoPassStr, ...
-    hoNodeSeq, hoCauseSeq, opts.dtSeconds);
-
-% -- Γραμμές του αρχείου: βήματα 1, 1+stride, ...· η διέλευση 1 και πλήρης --
-keep = mod(numBuf(:,2) - 1, opts.datasetStride) == 0;
-R = struct();
-R.passTable    = buildPassTable(numBuf(keep,:), strBuf(keep,:));
-R.refPassTable = table();
-if passIdx == 1
-    R.refPassTable = buildPassTable(numBuf, strBuf);
-end
-R.passKpi       = passKpi;
-R.policyPassKpi = policyPassRow;
-R.hoEvents      = hoEvents;
-R.checks        = checksRun;
-R.gateChecks    = gateChecks;
-R.refSnapshot   = refSnapshot;
-end
-
-function T = buildPassTable(numBuf, strBuf)
-% Πίνακας μιας διέλευσης από numBuf/strBuf.
-T = table(numBuf(:,1), numBuf(:,2), numBuf(:,3), numBuf(:,4), numBuf(:,5), ...
-    numBuf(:,6), numBuf(:,7), numBuf(:,8), ...
-    strBuf(:,1), strBuf(:,2), ...
-    numBuf(:,9), numBuf(:,10), numBuf(:,11), numBuf(:,12), numBuf(:,13), ...
-    numBuf(:,14), numBuf(:,15), numBuf(:,16), numBuf(:,17), ...
-    strBuf(:,3), strBuf(:,4), strBuf(:,5), strBuf(:,6), ...
-    numBuf(:,18), ...
-    numBuf(:,19), numBuf(:,20), numBuf(:,21), ...
-    numBuf(:,22), numBuf(:,23), numBuf(:,24), numBuf(:,25), ...
-    'VariableNames', {'PassID','Step','Time_s','UserID','NumUsers', ...
-    'UserLat','UserLon','WalkAzimuth_deg', ...
-    'ServingNode','ServingType','Distance_m','PathLoss_dB', ...
-    'SINR_dB','Capacity_Mbps','SatElevation_deg', ...
-    'NodePower_W','EnergyPerBit_uJ','NodeLoad', ...
-    'Throughput_Mbps','ServiceState','BsUnavailReason','SatUnavailReason', ...
-    'LinkState','Interruption_ms', ...
-    'CandBS_SINR_dB','CandBS_Distance_m','CandBS_PathLoss_dB', ...
-    'CandSat_SINR_dB','CandSat_Elevation_deg','CandSat_SlantRange_m','CandSat_PathLoss_dB'});
-end
-
-function validateUserState(user_geo, bsImageGeo, wgs84, ueHeightM, d2dMin, d2dMax, minDistBs, passIdx, stepIdx)
+function validateUserState(user_geo, bsImageGeo, wgs84, ueHeightM, d2dMin, d2dMax, minDistBs, stepIdx)
 % Έλεγχος χρηστών: ύψος, συντεταγμένες, πεδίο ισχύος (TR 38.901 Πίν. 7.4.1-1).
 if any(user_geo(:,3) ~= ueHeightM)
     error('runSimulation:HeightDrift', ...
-        'Pass %d, step %d: UE height %.4f m instead of %.4f m.', ...
-        passIdx, stepIdx, max(abs(user_geo(:,3))), ueHeightM);
+        'Step %d: UE height %.4f m instead of %.4f m.', ...
+        stepIdx, max(abs(user_geo(:,3))), ueHeightM);
 end
 if ~all(isfinite(user_geo(:)))
     error('runSimulation:NonFiniteGeo', ...
-        'Pass %d, step %d: non-finite UE coordinate.', passIdx, stepIdx);
+        'Step %d: non-finite UE coordinate.', stepIdx);
 end
 if any(abs(user_geo(:,1)) > 90) || any(abs(user_geo(:,2)) > 180)
     error('runSimulation:GeoOutOfBounds', ...
-        'Pass %d, step %d: UE coordinate out of bounds.', passIdx, stepIdx);
+        'Step %d: UE coordinate out of bounds.', stepIdx);
 end
 
 numUsers = size(user_geo,1);
@@ -1503,47 +1202,48 @@ dAll = distance(repmat(user_geo(:,1), 1, nPts), repmat(user_geo(:,2), 1, nPts), 
 d2dAll = min(reshape(dAll, numUsers, size(bsImageGeo,1), []), [], 3);
 for u = 1:numUsers
     d2d = d2dAll(u,:)';
-    if min(d2d) < minDistBs - 1e-6
+    % Ανοχή 1 mm: η κίνηση ελέγχεται στο επίπεδο, εδώ με γεωδαισιακή απόσταση.
+    if min(d2d) < minDistBs - 1e-3
         error('runSimulation:TooCloseToBs', ...
-            'Pass %d, step %d, UE %d: %.2f m from a site (< %g m).', ...
-            passIdx, stepIdx, u, min(d2d), minDistBs);
+            'Step %d, UE %d: %.2f m from a site (< %g m).', ...
+            stepIdx, u, min(d2d), minDistBs);
     end
     if ~any(d2d >= d2dMin & d2d <= d2dMax)
         error('runSimulation:NoValidLink', ...
-            ['Pass %d, step %d, UE %d: no terrestrial link within ' ...
+            ['Step %d, UE %d: no terrestrial link within ' ...
              '[%d, %d] m (min distance %.1f m, max %.1f m).'], ...
-            passIdx, stepIdx, u, d2dMin, d2dMax, min(d2d), max(d2d));
+            stepIdx, u, d2dMin, d2dMax, min(d2d), max(d2d));
     end
 end
 end
 
-function validateOutputs(typeVec, capacityVec, throughputVec, nodeLoadVec, sinrVec, passIdx, stepIdx)
+function validateOutputs(typeVec, capacityVec, throughputVec, nodeLoadVec, sinrVec, stepIdx)
 % Συνέπεια εξόδων (outage / συνδεδεμένος).
 isOut = typeVec == "Outage";
 if any(isOut & (~isnan(capacityVec) | throughputVec ~= 0 | nodeLoadVec ~= 0))
     error('runSimulation:OutageInconsistent', ...
-        'Pass %d, step %d: UE without a usable link has non-zero capacity, throughput or load.', ...
-        passIdx, stepIdx);
+        'Step %d: UE without a usable link has non-zero capacity, throughput or load.', ...
+        stepIdx);
 end
 if any(~isOut & (~isfinite(capacityVec) | capacityVec < 0))
     error('runSimulation:ServedInconsistent', ...
-        'Pass %d, step %d: connected UE without a finite non-negative capacity.', ...
-        passIdx, stepIdx);
+        'Step %d: connected UE without a finite non-negative capacity.', ...
+        stepIdx);
 end
 if any(~isOut & sinrVec >= 10*log10(2^0.2344 - 1) & capacityVec <= 0)
     error('runSimulation:ServedInconsistent', ...
-        'Pass %d, step %d: UE above MCS 0 with zero capacity.', ...
-        passIdx, stepIdx);
+        'Step %d: UE above MCS 0 with zero capacity.', ...
+        stepIdx);
 end
 if any(~isOut & nodeLoadVec < 1)
     error('runSimulation:LoadInconsistent', ...
-        'Pass %d, step %d: connected UE on a node with load < 1.', ...
-        passIdx, stepIdx);
+        'Step %d: connected UE on a node with load < 1.', ...
+        stepIdx);
 end
 if any(~isOut & isnan(sinrVec) & capacityVec ~= 0)
     error('runSimulation:SinrInconsistent', ...
-        'Pass %d, step %d: UE without a modelled link has non-zero capacity.', ...
-        passIdx, stepIdx);
+        'Step %d: UE without a modelled link has non-zero capacity.', ...
+        stepIdx);
 end
 end
 
@@ -1584,84 +1284,6 @@ azDeg   = mod(round(atan2d(offsets(:,1), offsets(:,2)) * 1e6) / 1e6, 360);
 offsets = offsets(order,:);
 end
 
-function spanRad = findMaxRaanOffset(raanBase, uPeakRad, meanMotion, inclDeg, aM, ...
-    omegaEarth, tPeakS, windowS, centerLat, centerLon, wgs84, minElevDeg)
-% Μέγιστη εγκάρσια μετατόπιση ίχνους που φτάνει ακόμη τη μάσκα (διχοτόμηση).
-peak = @(dRaan) maxElevationOfPass(raanBase + dRaan, uPeakRad, meanMotion, ...
-    inclDeg, aM, omegaEarth, tPeakS, windowS, centerLat, centerLon, wgs84);
-
-lo = 0;
-hi = deg2rad(25);
-if peak(hi) > minElevDeg
-    spanRad = hi;
-    return;
-end
-for it = 1:30
-    mid = 0.5*(lo+hi);
-    if peak(mid) > minElevDeg
-        lo = mid;
-    else
-        hi = mid;
-    end
-end
-spanRad = lo;
-end
-
-function e = maxElevationOfPass(raanRad, uPeakRad, meanMotion, inclDeg, aM, ...
-    omegaEarth, tPeakS, windowS, centerLat, centerLon, wgs84)
-% Μέγιστη ανύψωση από το κέντρο της περιοχής μέσα στο παράθυρο.
-ts = linspace(tPeakS - windowS/2, tPeakS + windowS/2, 121);
-e = -Inf;
-for i = 1:numel(ts)
-    lla = orbitPositionLla(uPeakRad + meanMotion*(ts(i)-tPeakS), inclDeg, raanRad, ...
-        aM, omegaEarth, ts(i));
-    [~, elev, ~] = geodetic2aer(lla(1), lla(2), lla(3), centerLat, centerLon, 0, wgs84);
-    e = max(e, elev);
-end
-end
-
-function halfS = zenithHalfVisibilityS(raanRad, uPeakRad, meanMotion, inclDeg, aM, ...
-    omegaEarth, tPeakS, windowS, centerLat, centerLon, wgs84, minElevDeg)
-% Μισή διάρκεια ορατότητας της ζενιθιακής διέλευσης (διχοτόμηση, μέγιστο των δύο πλευρών).
-elevAt = @(dt) elevationFromCenter(raanRad, uPeakRad + meanMotion*dt, inclDeg, aM, ...
-    omegaEarth, tPeakS + dt, centerLat, centerLon, wgs84);
-halfS = 0;
-for sgn = [-1 1]
-    lo = 0; hi = windowS;
-    for it = 1:40
-        mid = 0.5*(lo+hi);
-        if elevAt(sgn*mid) >= minElevDeg
-            lo = mid;
-        else
-            hi = mid;
-        end
-    end
-    halfS = max(halfS, lo);
-end
-end
-
-function e = elevationFromCenter(raanRad, uRad, inclDeg, aM, omegaEarth, tS, ...
-    centerLat, centerLon, wgs84)
-lla = orbitPositionLla(uRad, inclDeg, raanRad, aM, omegaEarth, tS);
-[~, e, ~] = geodetic2aer(lla(1), lla(2), lla(3), centerLat, centerLon, 0, wgs84);
-end
-
-function lla = orbitPositionLla(uRad, inclDeg, raanRad, aM, omegaEarth, tS)
-% Θέση σε κυκλική τροχιά -> [lat lon alt] (ECEF).
-rPerifocal = aM * [cos(uRad); sin(uRad); 0];
-
-i = deg2rad(inclDeg);
-Rx = [1 0 0; 0 cos(i) -sin(i); 0 sin(i) cos(i)];
-Rz = [cos(raanRad) -sin(raanRad) 0; sin(raanRad) cos(raanRad) 0; 0 0 1];
-rInertial = Rz * Rx * rPerifocal;
-
-th = omegaEarth * tS;
-Rg = [cos(th) sin(th) 0; -sin(th) cos(th) 0; 0 0 1];
-rEcef = Rg * rInertial;
-
-lla = ecef2lla(rEcef');
-end
-
 function printUserTable(numUsers, bestNodeVec, bestNodeTypeVec, bestDistanceVec, bestPathLossVec, ...
     bestSinrDbVec, capacityMbpsVec, bestElevationDegVec, nodePowerWattsVec, energyPerBitUJVec)
 % Πίνακας χρηστών στη στιγμή μέγιστης ανύψωσης της διέλευσης αναφοράς.
@@ -1671,4 +1293,201 @@ disp(table(userID, bestNodeVec, bestNodeTypeVec, bestDistanceVec, bestPathLossVe
     'VariableNames', {'User','ServingNode','ServingType', ...
     'Distance_m','PathLoss_dB','SINR_dB','Capacity_Mbps','SatElevation_deg', ...
     'NodePower_W','EnergyPerBit_uJ'}));
+end
+
+function r = walkerEcef(W, tS)
+% Θέσεις ECEF όλων των δορυφόρων (κυκλικές τροχιές) τη στιγμή tS [m].
+u  = W.U0 + W.N*tS;
+O  = W.Raan - W.We*tS;           % ΟΑΑΔ ως προς τη στρεφόμενη Γη
+cu = cos(u); su = sin(u); cO = cos(O); sO = sin(O);
+ci = cos(W.Incl); si = sin(W.Incl);
+r = W.A * [cO.*cu - sO.*su*ci, sO.*cu + cO.*su*ci, su*si];
+end
+
+function el = satElevationDeg(r, originEcef, upVec)
+% Ανύψωση (μοίρες) κάθε γραμμής του r από το σημείο originEcef (γεωδαιτική κατακόρυφος upVec).
+d  = r - originEcef;
+el = asind((d * upVec') ./ vecnorm(d, 2, 2));
+end
+
+function p = wrapToCell(p, L)
+% Θέση στο κεντρικό αντίγραφο: κελί Voronoi του πλέγματος του wrap-around.
+for it = 1:3
+    dk = (p(1) - L(:,1)).^2 + (p(2) - L(:,2)).^2;
+    [m, k] = min(dk);
+    if m < p(1)^2 + p(2)^2
+        p = p - L(k,:);
+    else
+        return;
+    end
+end
+end
+
+function [xy, az] = moveUsers(xy, az, stepM, L, siteImgXY, dMinM)
+% Ευθεία κίνηση (M.2412-0 §8.4)· νέα τυχαία κατεύθυνση αν το επόμενο βήμα
+% φέρνει τον χρήστη πιο κοντά από dMinM σε σταθμό (TR 38.901 Πίν. 7.2-1).
+for u = 1:size(xy,1)
+    while true
+        p = wrapToCell(xy(u,:) + stepM*[sind(az(u)) cosd(az(u))], L);
+        if min(hypot(siteImgXY(:,1) - p(1), siteImgXY(:,2) - p(2))) >= dMinM
+            xy(u,:) = p;
+            break;
+        end
+        az(u) = 360*rand();
+    end
+end
+end
+
+function EV = newEventStore(nNum, W)
+cap = 100000;
+EV = struct('n', 0, 'Num', zeros(cap, nNum), 'Str', strings(cap, 6), 'Seq', nan(cap, W, 4), ...
+    'Stay', nan(cap,1), 'Cens', false(cap,1), 'Next', strings(cap,1), 'NextCause', strings(cap,1));
+end
+
+function [EV, openEv] = addHandoverEvents(EV, openEv, evNum, evStr, evSeq, s)
+% Νέες εντολές HO του βήματος· όσες εκτελέστηκαν περιμένουν την έκβασή τους.
+k = size(evNum,1);
+if k == 0
+    return;
+end
+while EV.n + k > size(EV.Num,1)
+    cap = size(EV.Num,1);
+    EV.Num       = [EV.Num; zeros(cap, size(EV.Num,2))];
+    EV.Str       = [EV.Str; strings(cap, 6)];
+    EV.Seq       = [EV.Seq; nan(cap, size(EV.Seq,2), 4)];
+    EV.Stay      = [EV.Stay; nan(cap,1)];
+    EV.Cens      = [EV.Cens; false(cap,1)];
+    EV.Next      = [EV.Next; strings(cap,1)];
+    EV.NextCause = [EV.NextCause; strings(cap,1)];
+end
+rows = EV.n + (1:k)';
+EV.Num(rows,:) = evNum;
+EV.Str(rows,:) = evStr;
+EV.Seq(rows,:,:) = evSeq;
+EV.n = EV.n + k;
+isHo = evStr(:,6) == "HO";
+for i = find(isHo)'
+    pol = char(evStr(i,1));
+    O = openEv.(pol);
+    O.Row(end+1,1)  = rows(i);
+    O.User(end+1,1) = evNum(i,3);
+    O.To(end+1,1)   = evStr(i,3);
+    O.Step(end+1,1) = s;
+    openEv.(pol) = O;
+end
+end
+
+function [EV, openEv] = closeHandoverEvents(EV, openEv, pols, dec, s, dtS)
+% Τι ακολούθησε κάθε HO (μόνο για την ετικέτα): StayTo_s, NextNode ("None" =
+% outage), NextCause. Ping-pong: TR 36.839 Ορ. 5.
+for pI = 1:numel(pols)
+    pol = pols{pI};
+    O = openEv.(pol);
+    if isempty(O.Row)
+        continue;
+    end
+    node = dec.(pol).Node(O.User);
+    cau  = dec.(pol).Cause(O.User);
+    done = node ~= O.To | cau == "RLF" | cau == "HOF";
+    if ~any(done)
+        continue;
+    end
+    r = O.Row(done);
+    EV.Stay(r)      = (s - O.Step(done))*dtS;
+    EV.Next(r)      = node(done);
+    EV.NextCause(r) = cau(done);
+    O.Row = O.Row(~done); O.User = O.User(~done); O.To = O.To(~done); O.Step = O.Step(~done);
+    openEv.(pol) = O;
+end
+end
+
+function EV = finishOpenEvents(EV, openEv, numSteps, dtS)
+% HO χωρίς αλλαγή ως το τέλος της εκτέλεσης: λογοκριμένα (Censored).
+fn = fieldnames(openEv);
+for k = 1:numel(fn)
+    O = openEv.(fn{k});
+    EV.Stay(O.Row) = (numSteps - O.Step + 1)*dtS;
+    EV.Cens(O.Row) = true;
+end
+n = EV.n;
+EV.Num = EV.Num(1:n,:); EV.Str = EV.Str(1:n,:); EV.Seq = EV.Seq(1:n,:,:); EV.Stay = EV.Stay(1:n);
+EV.Cens = EV.Cens(1:n); EV.Next = EV.Next(1:n); EV.NextCause = EV.NextCause(1:n);
+EV.ToEnd = (numSteps - EV.Num(:,1))*dtS;
+end
+
+function [X, metrics] = addDerivedMetrics(X, metrics)
+% Λόγοι ως λόγος μέσων (αποφεύγει το 0/0)· HOF: TR 36.839 Ορ. 4.
+get = @(name) X(:,:,find(strcmp(metrics, name), 1));
+specEff = get('TotalRate_Mbps') ./ get('Spectrum_MHz');
+ppFrac  = get('PingPongRate_perUserMin') ./ get('HoRate_perUserMin');
+hof     = get('HoFailRate_perUserMin');
+hofFrac = hof ./ (hof + get('HoRate_perUserMin'));
+specEff(~isfinite(specEff)) = NaN;
+ppFrac(~isfinite(ppFrac))   = NaN;
+hofFrac(~isfinite(hofFrac)) = NaN;
+X = cat(3, X, specEff, ppFrac, hofFrac);
+metrics = [metrics, {'SpectralEff_bpsHz','PingPongFrac','HoFailFrac'}];
+end
+
+function T = buildRunTable(numBuf, strBuf)
+% Γραμμές του dataset από numBuf/strBuf.
+T = table(numBuf(:,1), numBuf(:,2), numBuf(:,3), numBuf(:,4), ...
+    numBuf(:,5), numBuf(:,6), numBuf(:,7), ...
+    strBuf(:,1), strBuf(:,2), ...
+    numBuf(:,8), numBuf(:,9), numBuf(:,10), numBuf(:,11), numBuf(:,12), ...
+    numBuf(:,13), numBuf(:,14), numBuf(:,15), numBuf(:,16), ...
+    strBuf(:,3), strBuf(:,4), strBuf(:,5), strBuf(:,6), ...
+    numBuf(:,17), ...
+    numBuf(:,18), numBuf(:,19), numBuf(:,20), ...
+    numBuf(:,21), numBuf(:,22), numBuf(:,23), numBuf(:,24), ...
+    'VariableNames', {'Step','Time_s','UserID','NumUsers', ...
+    'UserLat','UserLon','WalkAzimuth_deg', ...
+    'ServingNode','ServingType','Distance_m','PathLoss_dB', ...
+    'SINR_dB','Capacity_Mbps','SatElevation_deg', ...
+    'NodePower_W','EnergyPerBit_uJ','NodeLoad', ...
+    'Throughput_Mbps','ServiceState','BsUnavailReason','SatUnavailReason', ...
+    'LinkState','Interruption_ms', ...
+    'CandBS_SINR_dB','CandBS_Distance_m','CandBS_PathLoss_dB', ...
+    'CandSat_SINR_dB','CandSat_Elevation_deg','CandSat_SlantRange_m','CandSat_PathLoss_dB'});
+end
+
+function [G, info] = loadLstmGate(S, path, reportSteps, allNames)
+% LSTM του Model/train_handover_lstm.py: βάρη, τυποποίηση, έλεγχος στα δείγματα ελέγχου.
+statNames = cellstr(S.StaticNames);
+[ok, statIdx] = ismember(strtrim(statNames), allNames);
+if ~all(ok)
+    error('runSimulation:GateFeatures', ...
+        'Model %s requires features that the simulation does not provide: %s', ...
+        path, strjoin(statNames(~ok), ', '));
+end
+M = struct('Wih', double(S.Wih), 'Whh', double(S.Whh), 'Bih', double(S.Bih(:)), ...
+    'Bhh', double(S.Bhh(:)), 'W1', double(S.W1), 'B1', double(S.B1(:)), ...
+    'W2', double(S.W2), 'B2', double(S.B2), 'SeqMu', double(S.SeqMu(:)'), ...
+    'SeqSd', double(S.SeqSd(:)'), 'StatMu', double(S.StatMu(:)'), ...
+    'StatSd', double(S.StatSd(:)'), 'Hidden', double(S.Hidden));
+testSeq  = double(S.TestSeq);
+testStat = double(S.TestStat);
+testP    = double(S.TestP(:));
+pM = zeros(size(testP));
+for i = 1:numel(testP)
+    pM(i) = handoverLstmPredict(M, reshape(testSeq(i,:,:), size(testSeq,2), size(testSeq,3)), testStat(i,:));
+end
+maxErr = max(abs(pM - testP));
+% Το PyTorch υπολογίζει σε float32, η MATLAB σε double.
+if ~(maxErr <= 1e-4)
+    error('runSimulation:GatePredict', ...
+        ['handoverLstmPredict differs from PyTorch on the self-test samples of %s ' ...
+         '(max difference %g).'], path, maxErr);
+end
+G = struct('Type', 'lstm', 'Model', M, 'Threshold', double(S.Threshold_p), ...
+    'FeatIdx', [], 'StatIdx', statIdx(:)', 'ReportSteps', reportSteps);
+info = struct('Path', path, 'Sha256', fileSha256(path), 'Type', 'LSTM', ...
+    'Threshold', G.Threshold, 'NumTrees', NaN, 'Hidden', M.Hidden, ...
+    'Features', strjoin(statNames, ', '), 'ReportSteps', reportSteps, ...
+    'SelfTestSamples', numel(testP), 'SelfTestMaxErr', maxErr);
+fprintf('  ML handover gate: %s\n', path);
+fprintf('    LSTM, hidden %d, %d static features, threshold %.3f, reportInterval %d steps\n', ...
+    M.Hidden, numel(statIdx), G.Threshold, reportSteps);
+fprintf('    same probabilities as PyTorch on %d self-test samples (max difference %.1e)\n', ...
+    numel(testP), maxErr);
 end

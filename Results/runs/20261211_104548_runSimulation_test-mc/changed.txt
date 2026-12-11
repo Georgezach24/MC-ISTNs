@@ -1,0 +1,39 @@
+Compared with 20261211_103841_runSimulation_test-longrun
+
+  ~ checksRun : 9001  ->  4500
+  ~ datasetBytes : 6342915  ->  3149273
+  ~ datasetPath : /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test1/Dataset/dataset.csv  ->  /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test2/Dataset/dataset.csv
+  ~ datasetSha256 : 49d7ee3b860d8bb887c4bf28764539076069bf09acd9eb5e964b7cd0660cb6e6  ->  373206f611f824e9e447e86a9bf33b0015f6cbfa4aedc5882f47aef0ef3c4203
+  ~ handoverEvents : 8447  ->  3002
+  ~ handoverEventsPath : /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test1/Dataset/handover_events.mat  ->  /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test2/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : d0d75ce7433976df3ecfedc9ad3c413343ac12630a3484cef98b4c03b1b2d50a  ->  6d0483e1aa3d9e9976795e97de5d34e592b568ac79bc5c28dab74d7a0f8ce073
+  - mlGate.Features  (was: NumUsers, ReturnToPrev, StayFrom_s, SinrServ_dB, SinrCand_dB, Gap_dB, DeltaSinr1s_dB, DeltaGap1s_dB, AvgSinr3s_dB, AvgGap3s_dB, SlopeSinr3s_dBps, SlopeGap3s_dBps, ElevFrom_deg, ElevTo_deg, DistFrom_m, DistTo_m, LoadFrom, LoadTo, UsersOnFrom, UsersOnTo, MlbOffset_dB, FromSat, ToSat)
+  - mlGate.Meta.created  (was: 2026-11-09T20:37:23)
+  - mlGate.Meta.label  (was: TR 36.839 Ορισμός 5: NextNode == FromNode & NextCause == HO & StayTo_s <= pingPongMaxStay_s)
+  - mlGate.Meta.maxDepth  (was: 12)
+  - mlGate.Meta.minSamplesLeaf  (was: 20)
+  - mlGate.Meta.nTrees  (was: 300)
+  - mlGate.Meta.numpy  (was: 2.5.1)
+  - mlGate.Meta.pingPongMaxStay_s  (was: 0.8)
+  - mlGate.Meta.scipy  (was: 1.18.1)
+  - mlGate.Meta.sklearn  (was: 1.9.0)
+  - mlGate.Meta.testAveragePrecision  (was: 0.11721346)
+  - mlGate.Meta.testPrecisionAtThreshold  (was: 0.1265612)
+  - mlGate.Meta.testRecallAtThreshold  (was: 0.34624146)
+  - mlGate.Meta.trainEvents  (was: 108844)
+  - mlGate.Meta.trainPingPong  (was: 1113)
+  - mlGate.Meta.trainPolicies  (was: Actual, ActualMLB)
+  - mlGate.Meta.trainSeeds  (was: 1000)
+  - mlGate.NumTrees  (was: 300)
+  - mlGate.Path  (was: /home/georgez/Desktop/Thesis/MC-ISTNs/PROD/../Model/results_handover_gate/handover_gate.mat)
+  - mlGate.ReportSteps  (was: 2)
+  - mlGate.SelfTestMaxErr  (was: 2.4980018e-16)
+  - mlGate.SelfTestSamples  (was: 2000)
+  - mlGate.Sha256  (was: c8956eb8fd51b3dd8410372562f0d126ec1c3248dbbaef55661c0757abd3bdf1)
+  - mlGate.Threshold  (was: 0.069251333)
+  ~ mlGateChecks : 4200  ->  0
+  ~ numRows : 18050  ->  9000
+  ~ numSteps : 9001  ->  4500
+  ~ policies : Actual, TerrestrialOnly, SatelliteOnly, ActualMLB, TerrestrialOnlyMLB, ActualML, ActualMLBML  ->  Actual, TerrestrialOnly, SatelliteOnly, ActualMLB, TerrestrialOnlyMLB, MultiConn
+  ~ policyMetrics : MeanCapacity_Mbps, TotalRate_Mbps, FracServed, FracBelowTarget, FracOutage, BitPerJouleRf, Spectrum_MHz, HoRate_perUserMin, HoRateTerrTerr_perUserMin, HoRateTerrSat_perUserMin, HoRateSatSat_perUserMin, PingPongRate_perUserMin, RlfRate_perUserMin, RlfRateTerr_perUserMin, RlfRateSat_perUserMin, HoFailRate_perUserMin, FracSatellite, HoHeldRate_perUserMin, SpectralEff_bpsHz, PingPongFrac, HoFailFrac  ->  MeanCapacity_Mbps, TotalRate_Mbps, FracServed, FracBelowTarget, FracOutage, BitPerJouleRf, Spectrum_MHz, HoRate_perUserMin, HoRateTerrTerr_perUserMin, HoRateTerrSat_perUserMin, HoRateSatSat_perUserMin, PingPongRate_perUserMin, RlfRate_perUserMin, RlfRateTerr_perUserMin, RlfRateSat_perUserMin, HoFailRate_perUserMin, FracSatellite, FracMultiConn, SnAddRate_perUserMin, SnChangeRate_perUserMin, ScgFailRate_perUserMin, SnReleaseRate_perUserMin, SpectralEff_bpsHz, PingPongFrac, HoFailFrac
+  ~ simulatedTime_s : 1800  ->  900

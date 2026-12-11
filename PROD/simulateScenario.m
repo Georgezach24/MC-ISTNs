@@ -33,7 +33,9 @@ siteGeo    = zeros(numSites, 3);
 for k = 1:numSites
     siteGeo(k,:) = bs_geo(find(cellSite == k, 1), :);
 end
-numSats  = size(sat_geo,1);   % κόμβοι "SAT-k"
+numSats  = size(sat_geo,1);   % κόμβοι "SAT-k" (όλος ο αστερισμός)
+% Ενεργοί: όσοι έχουν θέση (πάνω από τον ορίζοντα της περιοχής)· οι άλλοι NaN.
+actSat   = find(all(isfinite(sat_geo), 2))';
 
 % FRF (TR 38.821 Πίν. 6.1.1.1-5): δορυφόρος k στη ζώνη mod(k-1, FRF).
 if isfield(satParameters, 'FreqReuse') && ~isempty(satParameters.FreqReuse)
@@ -148,21 +150,28 @@ l3Alpha      = min(max(measParam(simParameters, 'L3Alpha', 1), 0), 1);
 bestNodeVec         = strings(numUsers,1);
 bestNodeTypeVec     = strings(numUsers,1);
 bestBsNodeVec       = strings(numUsers,1);   % καλύτερος BS, για τη σύγκριση πολιτικών
-% Πολιτικές: οι τρεις βασικές και οι δύο εκδοχές με MLB (ίδιος A3 + μετατόπιση).
+% Πολιτικές: οι τρεις βασικές, οι δύο εκδοχές με MLB (ίδιος A3 + μετατόπιση) και
+% η πολυσυνδεσιμότητα MultiConn (MR-DC, TS 37.340): MN ο κόμβος της μεικτής
+% πολιτικής (TN ή NTN, TR 38.821 §5.3.2), SN ο καλύτερος του άλλου στρώματος.
 policyNamesLocal    = {'Actual','TerrestrialOnly','SatelliteOnly', ...
-                       'ActualMLB','TerrestrialOnlyMLB'};
+                       'ActualMLB','TerrestrialOnlyMLB','MultiConn'};
 policyBaseLocal     = {'Actual','TerrestrialOnly','SatelliteOnly', ...
-                       'Actual','TerrestrialOnly'};
-policyMlbLocal      = [false false false true true];
-% Με μοντέλο: η μεικτή χωρίς και με MLB, με την απόφαση του σταθμού από το ML.
+                       'Actual','TerrestrialOnly','Actual'};
+policyMlbLocal      = [false false false true true false];
+policyMcLocal       = [false false false false false true];
+policyMlLocal       = false(1, 6);
+% Με μοντέλο: η μεικτή χωρίς και με MLB και η MultiConn, με την απόφαση του σταθμού από το ML.
 if hasMl
-    policyNamesLocal = [policyNamesLocal, {'ActualML','ActualMLBML'}];
-    policyBaseLocal  = [policyBaseLocal,  {'Actual','Actual'}];
-    policyMlbLocal   = [policyMlbLocal, false, true];
+    policyNamesLocal = [policyNamesLocal, {'ActualML','ActualMLBML','MultiConnML'}];
+    policyBaseLocal  = [policyBaseLocal,  {'Actual','Actual','Actual'}];
+    policyMlbLocal   = [policyMlbLocal, false, true, false];
+    policyMcLocal    = [policyMcLocal, false, false, true];
+    policyMlLocal    = [policyMlLocal, true, true, true];
 end
 numPolLocal         = numel(policyNamesLocal);
-policyMlLocal       = [false(1,5), true(1, numPolLocal - 5)];
-nGateFeat           = numel(handoverFeatures());
+% Ό,τι είδε το μοντέλο: τα στατικά χαρακτηριστικά και η ακολουθία των 2 s
+% (histW βήματα x [SINR από, SINR προς, ανύψωση από, ανύψωση προς]).
+nGateFeat           = numel(handoverFeatures()) + 4*(2*round(1/dtSecHys) + 1);
 % Κατάσταση απόφασης ανά πολιτική και χρήστη:
 %   Node/Pending/Count   εξυπηρετών, υποψήφιος του A3, βήματα επιβεβαίωσης
 %   Wait                 βήματα ως την επόμενη αναφορά μετά από αναμονή (*ML)
@@ -172,6 +181,7 @@ nGateFeat           = numel(handoverFeatures());
 %   Oos/Is/T310          μετρητές N310/N311 και βήματα του T310 (-1 = σταματημένος)
 %   LoadNode/LoadRho     εικονικός φόρτος ανά κόμβο (αναφορά φόρτου, TS 38.300 §15.5.1)
 %   GateFeat             χαρακτηριστικά που είδε το μοντέλο (*ML· NaN = δεν ρωτήθηκε)
+%   Sn*                  ίδια κατάσταση για τον SN (PSCell) των MultiConn*
 newDecision = struct();
 for pI = 1:numPolLocal
     newDecision.(policyNamesLocal{pI}) = struct('Node', strings(numUsers,1), ...
@@ -180,7 +190,11 @@ for pI = 1:numPolLocal
         'Cause', strings(numUsers,1), 'Offset', zeros(numUsers,1), ...
         'Attempt', strings(numUsers,1), 'AttemptOffset', zeros(numUsers,1), ...
         'Oos', zeros(numUsers,1), 'Is', zeros(numUsers,1), 'T310', -ones(numUsers,1), ...
-        'LoadNode', strings(0,1), 'LoadRho', zeros(0,1), 'LoadAge', 0);
+        'LoadNode', strings(0,1), 'LoadRho', zeros(0,1), 'LoadAge', 0, ...
+        'SnNode', strings(numUsers,1), 'SnPending', strings(numUsers,1), ...
+        'SnCount', zeros(numUsers,1), 'SnWait', zeros(numUsers,1), ...
+        'SnOos', zeros(numUsers,1), 'SnIs', zeros(numUsers,1), 'SnT310', -ones(numUsers,1), ...
+        'SnCause', strings(numUsers,1));
     if policyMlLocal(pI)
         newDecision.(policyNamesLocal{pI}).GateFeat = nan(numUsers, nGateFeat);
     end
@@ -191,7 +205,8 @@ hasPrevDecision = ~isempty(prevDecision);
 hoCount = struct();
 for pol = policyNamesLocal
     hoCount.(pol{1}) = struct('TerrTerr', 0, 'TerrSat', 0, 'SatSat', 0, 'PingPong', 0, ...
-        'RlfTerr', 0, 'RlfSat', 0, 'HoFail', 0, 'Held', 0);
+        'RlfTerr', 0, 'RlfSat', 0, 'HoFail', 0, 'Held', 0, ...
+        'SnAdd', 0, 'SnChange', 0, 'ScgFail', 0, 'SnRelease', 0);
 end
 bestDistanceVec     = nan(numUsers,1);
 bestPathLossVec     = nan(numUsers,1);
@@ -212,6 +227,10 @@ satUnavailReasonVec = strings(numUsers,1);
 polNodeMat = strings(numUsers,numPolLocal);
 polTypeMat = strings(numUsers,numPolLocal);
 polSinrMat = nan(numUsers,numPolLocal);
+% SN ανά πολιτική ("" χωρίς SN, μόνο στις MultiConn*).
+polSnNodeMat = strings(numUsers,numPolLocal);
+polSnTypeMat = strings(numUsers,numPolLocal);
+polSnSinrMat = nan(numUsers,numPolLocal);
 
 % Η διάδοση ορίζεται ανά site· τα κελιά ενός site διαφέρουν μόνο στο κέρδος κεραίας.
 pathLossMat       = nan(numUsers,numSites);
@@ -245,7 +264,7 @@ hasPrevState = ~isempty(prevChannelState) && ...
 % Κρυφή γκαουσιανή μεταβλητή της δορυφορικής σκίασης ανά (χρήστη, δορυφόρο).
 hasPrevSatShadow = hasPrevState && isfield(prevChannelState, 'SatShadowLatent') && ...
     isequal(size(prevChannelState.SatShadowLatent), [numUsers, numSats]);
-satShadowLatentMat = zeros(numUsers,numSats);
+satShadowLatentMat = nan(numUsers,numSats);   % NaN = δορυφόρος εκτός ορίζοντα
 
 % Κατάσταση φίλτρου L3 ανά υποψήφιο (NaN = καμία μέτρηση).
 hasPrevFilt = hasPrevState && isfield(prevChannelState, 'FiltSinrBs_dB') && ...
@@ -266,10 +285,12 @@ if hasMl
     if hasPrevFilt && isfield(prevChannelState, 'HistStep')
         histBs   = prevChannelState.HistFiltBs;
         histSat  = prevChannelState.HistFiltSat;
+        histElev = prevChannelState.HistElev;
         histStep = prevChannelState.HistStep + 1;
     else
         histBs   = nan(histW, numUsers, numBs);
         histSat  = nan(histW, numUsers, numSats);
+        histElev = nan(histW, numUsers, numSats);
         histStep = 1;
     end
 end
@@ -346,7 +367,7 @@ end
 % Ανύψωση και απόσταση κάθε δορυφόρου από κάθε χρήστη.
 satElevAll  = nan(numUsers, numSats);
 satRangeAll = nan(numUsers, numSats);
-for k = 1:numSats
+for k = actSat
     [~, satElevAll(:,k), satRangeAll(:,k)] = geodetic2aer( ...
         repmat(sat_geo(k,1), numUsers, 1), repmat(sat_geo(k,2), numUsers, 1), ...
         repmat(sat_geo(k,3), numUsers, 1), uLat, uLon, hUtV, wgs84);
@@ -514,9 +535,9 @@ for u = 1:numUsers
     satPlRow    = inf(1,numSats);
     satElevRow  = nan(1,numSats);
     satRangeRow = nan(1,numSats);
-    for k = 1:numSats
-        % Σκίαση AR(1) ανά δορυφόρο.
-        if hasPrevSatShadow
+    for k = actSat
+        % Σκίαση AR(1) ανά δορυφόρο· νέα τιμή όταν ο δορυφόρος μόλις ανέτειλε.
+        if hasPrevSatShadow && isfinite(prevChannelState.SatShadowLatent(u,k))
             rhoSat = exp(-userMoveDistance / satShadowDcorrM);
             satShadowLatentMat(u,k) = rhoSat*prevChannelState.SatShadowLatent(u,k) + ...
                 sqrt(1 - rhoSat^2)*randn();
@@ -552,7 +573,7 @@ for u = 1:numUsers
 
     % Παρεμβολή μόνο από ορατές δέσμες της ίδιας ζώνης (TR 38.821 §6.1.1.1).
     satRxLinW = 10.^(((satParameters.EIRP - 30) - satPlRow)/10);   % PL = Inf -> 0
-    for k = 1:numSats
+    for k = actSat
         if ~isfinite(satPlRow(k))
             continue;
         end
@@ -605,7 +626,7 @@ for u = 1:numUsers
             candPl(nCand)   = cellPathLossMat(u,b);
         end
     end
-    for k = 1:numSats
+    for k = actSat
         if isfinite(satSinrDbMat(u,k))
             nCand = nCand + 1;
             candNode(nCand) = satNames(k);
@@ -660,7 +681,7 @@ for u = 1:numUsers
         if policyMlLocal(pI) && hasPrevDecision
             gateCtx = struct('Gate', mlGate, 'User', u, 'Step', histStep, ...
                 'W', histW, 'Lag', histLag, 'DtS', dtSecHys, 'NumUsers', numUsers, ...
-                'HistBs', histBs, 'HistSat', histSat, ...
+                'HistBs', histBs, 'HistSat', histSat, 'HistElev', histElev, ...
                 'FiltBs', filtSinrBsMat(u,:), 'FiltSat', filtSinrSatMat(u,:), ...
                 'Elev', satElevMat(u,:), 'Dist', cellRange3DMat(u,:), ...
                 'Prev', pPrev, 'Stay', pStay, 'PrevNodes', pd.Node, ...
@@ -765,6 +786,62 @@ for u = 1:numUsers
         polNodeMat(u,pI) = selNode;
         polTypeMat(u,pI) = selType;
         polSinrMat(u,pI) = selSinr;
+
+        % ---- SN (PSCell) της πολυσυνδεσιμότητας (TS 37.340 §10.2, §10.4, §10.5) ----
+        if policyMcLocal(pI)
+            stS = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
+            if hasPrevDecision
+                stS = struct('Node', pd.SnNode(u), 'Pending', pd.SnPending(u), ...
+                    'Count', pd.SnCount(u), 'Wait', pd.SnWait(u), 'Oos', pd.SnOos(u), ...
+                    'Is', pd.SnIs(u), 'T310', pd.SnT310(u));
+            end
+            hadSn = stS.Node ~= "" && stS.Node ~= "None";
+            ciS = 0; evS = struct('Cause', "", 'Rlf', false);
+            if selNode == "" || selNode == "None"
+                % Χωρίς MN δεν υπάρχει SN (MR-DC, TS 37.340 §4.1).
+                hoCount.(polName).SnRelease = hoCount.(polName).SnRelease + hadSn;
+                stS = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
+            else
+                mnSat = startsWith(selNode, "SAT");
+                if hadSn && startsWith(stS.Node, "SAT") == mnSat
+                    % Ο MN πέρασε στο στρώμα του SN: αποδέσμευση του SN (§10.4).
+                    hoCount.(polName).SnRelease = hoCount.(polName).SnRelease + 1;
+                    stS = struct('Node', "", 'Pending', "", 'Count', 0, 'Wait', 0, 'Oos', 0, 'Is', 0, 'T310', -1);
+                    hadSn = false;
+                end
+                if mnSat
+                    snMask = isTerr;
+                else
+                    snMask = isSat;
+                end
+                % Προσθήκη (§10.2): ο καλύτερος χρησιμοποιήσιμος (>= MCS 0)· αλλαγή (§10.5):
+                % A3 με τις ίδιες τιμές (SpCell = PCell ή PSCell, TS 38.331 §5.5.4.4)·
+                % αποτυχία SCG: RLF του PSCell (TS 38.331 §5.3.10).
+                [ciS, stS, evS] = mobilityStep(candNode, candSinr, candSinrMeas, snMask, ...
+                    stS, mob, zeros(nCand,1), []);
+                hoCount.(polName).SnChange = hoCount.(polName).SnChange + (evS.Cause == "HO");
+                hoCount.(polName).ScgFail  = hoCount.(polName).ScgFail + evS.Rlf;
+                hoCount.(polName).SnAdd    = hoCount.(polName).SnAdd + ...
+                    (~hadSn && stS.Node ~= "" && stS.Node ~= "None");
+            end
+            newDecision.(polName).SnNode(u)    = stS.Node;
+            newDecision.(polName).SnPending(u) = stS.Pending;
+            newDecision.(polName).SnCount(u)   = stS.Count;
+            newDecision.(polName).SnWait(u)    = stS.Wait;
+            newDecision.(polName).SnOos(u)     = stS.Oos;
+            newDecision.(polName).SnIs(u)      = stS.Is;
+            newDecision.(polName).SnT310(u)    = stS.T310;
+            newDecision.(polName).SnCause(u)   = evS.Cause;
+            if ciS > 0
+                polSnNodeMat(u,pI) = stS.Node;
+                polSnTypeMat(u,pI) = candType(ciS);
+                polSnSinrMat(u,pI) = candSinr(ciS);
+            elseif stS.Node ~= "" && stS.Node ~= "None"
+                % SN χωρίς μέτρηση (T310 σε εξέλιξη): κανένας ρυθμός από αυτόν.
+                polSnNodeMat(u,pI) = stS.Node;
+                polSnTypeMat(u,pI) = ternaryStr(startsWith(stS.Node, "SAT"), "Satellite", "Terrestrial");
+            end
+        end
     end
 end
 
@@ -796,7 +873,8 @@ for pI = 2:numPolLocal
         otherwise,              specMHz = spectrumSatMHz;
     end
     [capP, thrP, ~, ~, ~, netP] = allocateAndTally(polNodeMat(:,pI), polTypeMat(:,pI), ...
-        polSinrMat(:,pI), simParameters, satParameters, alloc);
+        polSinrMat(:,pI), simParameters, satParameters, alloc, ...
+        polSnNodeMat(:,pI), polSnTypeMat(:,pI), polSnSinrMat(:,pI));
     policyKpis.(polName) = policySummary(capP, thrP, netP, numUsers, specMHz, ...
         hoCount.(polName), dtSecHys);
 end
@@ -838,8 +916,10 @@ if hasMl
     slot = mod(histStep - 1, histW) + 1;
     histBs(slot,:,:)  = filtSinrBsMat;
     histSat(slot,:,:) = filtSinrSatMat;
+    histElev(slot,:,:) = satElevMat;
     newChannelState.HistFiltBs  = histBs;
     newChannelState.HistFiltSat = histSat;
+    newChannelState.HistElev    = histElev;
     newChannelState.HistStep    = histStep;
 end
 % Γεωμετρία των υποψηφίων, για την καταγραφή των handovers.
@@ -991,8 +1071,33 @@ feat = handoverFeatures(struct('SinrFrom', mF, 'SinrTo', mT, ...
     'UsersOnFrom', sum(g.PrevNodes == servNode), 'UsersOnTo', sum(g.PrevNodes == tgtNode), ...
     'MlbOffset', candOffsetDb(iBest)));
 x = [feat, satF, satT];
-p = handoverGatePredict(g.Gate.Model, x(g.Gate.FeatIdx));
+% Ακολουθία των 2 s πριν από την απόφαση, παλαιότερο -> τρέχον βήμα.
+seq = nan(g.W, 4);
+for k = 1:g.W
+    lag = g.W - k;
+    seq(k,:) = [gateMeas(g, satF, idxF, lag), gateMeas(g, satT, idxT, lag), ...
+                gateElev(g, satF, idxF, lag), gateElev(g, satT, idxT, lag)];
+end
+feat = [feat, reshape(seq, 1, [])];
+if strcmp(g.Gate.Type, 'lstm')
+    p = handoverLstmPredict(g.Gate.Model, seq, x(g.Gate.StatIdx));
+else
+    p = handoverGatePredict(g.Gate.Model, x(g.Gate.FeatIdx));
+end
 holdHo = p > g.Gate.Threshold;
+end
+
+function v = gateElev(g, isSat, idx, lag)
+% Ανύψωση δορυφόρου lag βήματα πριν· NaN για σταθμό βάσης ή εκτός ιστορικού.
+v = NaN;
+if ~isSat || lag >= g.W || g.Step - lag < 1
+    return;
+end
+if lag == 0
+    v = g.Elev(idx);
+else
+    v = g.HistElev(mod(g.Step - lag - 1, g.W) + 1, g.User, idx);
+end
 end
 
 function v = gateMeas(g, isSat, idx, lag)
@@ -1033,85 +1138,95 @@ end
 
 function [capacityMbpsVec, throughputMbpsVec, serviceStateVec, ...
           nodePowerWattsVec, energyPerBitUJVec, networkEnergy] = ...
-          allocateAndTally(nodeVec, typeVec, sinrDbVec, simParameters, satParameters, alloc)
+          allocateAndTally(nodeVec, typeVec, sinrDbVec, simParameters, satParameters, alloc, ...
+          snNodeVec, snTypeVec, snSinrDbVec)
 % Εύρος, χωρητικότητα, ισχύς και ενέργεια/bit για δεδομένη ανάθεση.
+% Με SN (MR-DC, split bearer, TS 37.340 §4.2.2): ο ρυθμός του χρήστη είναι το
+% άθροισμα των ζεύξεων MN και SN· κάθε ζεύξη παίρνει ίσο μερίδιο του κόμβου της.
 numUsers = numel(nodeVec);
 numBs    = alloc.numBs;
+if nargin < 7 || isempty(snNodeVec)
+    snNodeVec   = strings(numUsers,1);
+    snTypeVec   = strings(numUsers,1);
+    snSinrDbVec = nan(numUsers,1);
+end
 
 capacityMbpsVec   = nan(numUsers,1);
 throughputMbpsVec = zeros(numUsers,1);
-serviceStateVec   = strings(numUsers,1);
+serviceStateVec   = repmat("Outage", numUsers, 1);
 nodePowerWattsVec = nan(numUsers,1);
 energyPerBitUJVec = inf(numUsers,1);
-% Πλήθος χρηστών ανά κόμβο.
-[~, ~, nodeGrp] = unique(nodeVec);
-nodeCount = accumarray(nodeGrp(:), 1);
 
-for u = 1:numUsers
-    % Εκτός κάλυψης: χωρητικότητα NaN, ρυθμός 0, ενέργεια/bit Inf.
-    if typeVec(u) == "Outage"
-        capacityMbpsVec(u)   = NaN;
-        throughputMbpsVec(u) = 0;
-        nodePowerWattsVec(u) = NaN;
-        energyPerBitUJVec(u) = Inf;
-        serviceStateVec(u)   = "Outage";
-        continue;
-    end
+conn  = typeVec ~= "Outage";
+hasSn = conn & snNodeVec ~= "" & snNodeVec ~= "None";
+linkUser = [find(conn); find(hasSn)];
+linkNode = [nodeVec(conn); snNodeVec(hasSn)];
+linkType = [typeVec(conn); snTypeVec(hasSn)];
+linkSinr = [sinrDbVec(conn); snSinrDbVec(hasSn)];
+linkIsMn = [true(sum(conn),1); false(sum(hasSn),1)];
+nL = numel(linkNode);
 
-    usersOnThisNode = nodeCount(nodeGrp(u));
+% Πλήθος ζεύξεων ανά κόμβο (ίσος διαμοιρασμός εύρους).
+[~, ~, grp] = unique(linkNode);
+nodeCount = accumarray(grp(:), 1);
+linkLoad  = nodeCount(grp(:));
 
+bsPowerW  = simParameters.Power.NumTrx * ...
+    (simParameters.Power.P0 + simParameters.Power.DeltaP * alloc.pOutPerChainW);
+pOutSatW  = 10^((satParameters.TxPower - 30)/10);
+satPowerW = satParameters.Power.Pfix + pOutSatW / satParameters.Power.EtaPA;
+
+capUser = zeros(numUsers,1);
+bwUser  = zeros(numUsers,1);
+pwUser  = zeros(numUsers,1);
+for l = 1:nL
     % Ισχύς: EARTH για BS, γραμμικός ενισχυτής για δορυφόρο.
-    if typeVec(u) == "Terrestrial"
-        nodeBW = alloc.BW_bs;
-        nodePowerW = simParameters.Power.NumTrx * ...
-            (simParameters.Power.P0 + simParameters.Power.DeltaP * alloc.pOutPerChainW);
+    if linkType(l) == "Terrestrial"
+        nodeBW = alloc.BW_bs;     nodePowerW = bsPowerW;
     else
-        nodeBW = satParameters.Bandwidth;
-        pOutW  = 10^((satParameters.TxPower - 30)/10);
-        nodePowerW = satParameters.Power.Pfix + pOutW / satParameters.Power.EtaPA;
+        nodeBW = satParameters.Bandwidth; nodePowerW = satPowerW;
     end
-
-    % Ίσος διαμοιρασμός εύρους.
-    B_user = nodeBW / usersOnThisNode;
-
-    % Shannon με όριο MCS 28· κάτω από MCS 0 ρυθμός 0.
-    sinr_lin = 10^(sinrDbVec(u)/10);
-    if sinrDbVec(u) >= alloc.minUsableDb
-        spectralEfficiency = min(log2(1 + sinr_lin), alloc.maxSe);
+    % Shannon με όριο MCS 28· κάτω από MCS 0 (ή χωρίς μέτρηση) ρυθμός 0.
+    if linkSinr(l) >= alloc.minUsableDb
+        se = min(log2(1 + 10^(linkSinr(l)/10)), alloc.maxSe);
     else
-        spectralEfficiency = 0;
+        se = 0;
     end
-    capacity = B_user * spectralEfficiency;   % bits/s
+    u = linkUser(l);
+    capUser(u) = capUser(u) + nodeBW / linkLoad(l) * se;   % bits/s
+    bwUser(u)  = bwUser(u) + nodeBW;
+    pwUser(u)  = pwUser(u) + nodePowerW / linkLoad(l);
+    if linkIsMn(l)
+        nodePowerWattsVec(u) = nodePowerW;
+    end
+end
 
-    capacityMbpsVec(u)   = capacity * 1e-6;    % Mbps
-    throughputMbpsVec(u) = capacity * 1e-6;
-
-    % Κατάσταση υπηρεσίας, επί του συνολικού εύρους του κόμβου.
-    if (capacity / nodeBW) >= alloc.targetNormalizedSe
+for u = find(conn)'
+    capacityMbpsVec(u)   = capUser(u) * 1e-6;
+    throughputMbpsVec(u) = capUser(u) * 1e-6;
+    % Κατάσταση υπηρεσίας, επί του συνολικού εύρους των κόμβων του χρήστη.
+    if capUser(u) / bwUser(u) >= alloc.targetNormalizedSe
         serviceStateVec(u) = "Served";
     else
         serviceStateVec(u) = "BelowTarget";
     end
-
-    % Ενέργεια ανά bit: ισομερές μερίδιο της ισχύος του κόμβου / ρυθμός (µJ/bit).
-    nodePowerWattsVec(u) = nodePowerW;
-    energyPerBitUJVec(u) = (nodePowerW / usersOnThisNode) / capacity * 1e6;
+    % Ενέργεια ανά bit: μερίδια της ισχύος των κόμβων / ρυθμός (µJ/bit).
+    energyPerBitUJVec(u) = pwUser(u) / capUser(u) * 1e6;
 end
 
 %% ------------------ Ενεργειακή απόδοση δικτύου ------------------
 % bit/J: πλήρης κόμβος και μόνο ενισχυτής.
 networkEnergy = struct();
 totalRateBps      = sum(throughputMbpsVec) * 1e6;   % παραδοθέντα bits
-pOutSatW          = 10^((satParameters.TxPower - 30)/10);
-bsFullW           = simParameters.Power.NumTrx * (simParameters.Power.P0 + simParameters.Power.DeltaP*alloc.pOutPerChainW);
+bsFullW           = bsPowerW;
 bsRfW             = simParameters.Power.NumTrx * simParameters.Power.DeltaP * alloc.pOutPerChainW;
 bsSleepW          = simParameters.Power.NumTrx * simParameters.Power.Psleep;
-satFullW          = satParameters.Power.Pfix + pOutSatW/satParameters.Power.EtaPA;
+satFullW          = satPowerW;
 satRfW            = pOutSatW / satParameters.Power.EtaPA;
 
-activeBs  = sum(ismember("BS" + string((1:numBs)'), nodeVec));
+activeBs  = sum(ismember("BS" + string((1:numBs)'), linkNode));
 idleBs    = numBs - activeBs;
-satActive = numel(unique(nodeVec(typeVec == "Satellite")));   % δορυφόροι με χρήστες
+satActive = numel(unique(linkNode(linkType == "Satellite")));   % δορυφόροι με χρήστες
 
 % Πλήρης: ενεργοί BS κατά EARTH, αδρανείς σε Psleep, δορυφόροι μόνο όταν εξυπηρετούν.
 networkEnergy.TotalPower_W    = activeBs*bsFullW + idleBs*bsSleepW + satActive*satFullW;
@@ -1126,7 +1241,12 @@ networkEnergy.ServedUsers     = sum(serviceStateVec == "Served");
 networkEnergy.BelowTargetUsers= sum(serviceStateVec == "BelowTarget");
 networkEnergy.OutageUsers     = sum(serviceStateVec == "Outage");
 networkEnergy.SatelliteUsers  = sum(typeVec == "Satellite");
+networkEnergy.MultiConnUsers  = sum(hasSn);
 networkEnergy.TargetNormSe    = alloc.targetNormalizedSe;
+end
+
+function s = ternaryStr(cond, a, b)
+if cond, s = a; else, s = b; end
 end
 
 function q = quantizeQOffsetDb(offsetDb)
@@ -1180,6 +1300,12 @@ s.RlfRateTerr_perUserMin    = ho.RlfTerr * perUserMin;
 s.RlfRateSat_perUserMin     = ho.RlfSat  * perUserMin;
 s.HoFailRate_perUserMin     = ho.HoFail  * perUserMin;
 s.HoHeldRate_perUserMin     = ho.Held    * perUserMin;   % αναμονές του μοντέλου (*ML)
+% Πολυσυνδεσιμότητα (MultiConn*, TS 37.340): χρήστες με SN και διαδικασίες του SN.
+s.FracMultiConn             = networkEnergy.MultiConnUsers / numUsers;
+s.SnAddRate_perUserMin      = ho.SnAdd     * perUserMin;
+s.SnChangeRate_perUserMin   = ho.SnChange  * perUserMin;
+s.ScgFailRate_perUserMin    = ho.ScgFail   * perUserMin;
+s.SnReleaseRate_perUserMin  = ho.SnRelease * perUserMin;
 end
 
 function [isLos, latent] = spatiallyConsistentLos(pLos, moveDistance, hasPrevState, prevLatent)

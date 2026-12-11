@@ -1,0 +1,63 @@
+Compared with 20261110_005137_runSimulation
+
+  ~ checksRun : 1350300  ->  9001
+  + chunk_s = 900
+  - ciHalfWidthFinal  (was: [0.013797562 0.015795091 0.019946904 0.018884045 0.01982153])
+  - ciTargetFromPass  (was: 299)
+  - ciTargetKpis  (was: MeanCapacity_Mbps, FracServed, FracSatellite, MeanBitPerJouleRf)
+  - ciTargetMet  (was: true)
+  - ciTolerance  (was: 0.05)
+  - ciToleranceFrac  (was: 0.02)
+  ~ datasetBytes : 3.7512794e+08  ->  6342915
+  ~ datasetPath : C:\Users\g.zachos\Desktop\Thesis\MC-ISTNs\PROD\..\Dataset\dataset.csv  ->  /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test1/Dataset/dataset.csv
+  ~ datasetSha256 : 6a3cec46c4b16cab78dbd61f6ef0ad00c7c893fd5f7af47db6eda8bf9c3f1c87  ->  49d7ee3b860d8bb887c4bf28764539076069bf09acd9eb5e964b7cd0660cb6e6
+  ~ durationRule : σταθερό πλήθος διελεύσεων (numPasses)· CI μόνο αναφορά  ->  one continuous run of simDurationS with numUsers UEs; results = mean over the run (Aggarwal et al., ICSigSys 2026)
+  - geometryGrid  (was: true)
+  ~ handoverEvents : 599465  ->  8447
+  ~ handoverEventsPath : C:\Users\g.zachos\Desktop\Thesis\MC-ISTNs\PROD\..\Dataset\handover_events.mat  ->  /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test1/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : ae21e6f8dc429cd4a5c552aceb0bfe6d0e746db4a235d797dcf82a654bf53cbf  ->  d0d75ce7433976df3ecfedc9ad3c413343ac12630a3484cef98b4c03b1b2d50a
+  - inclination_deg  (was: 53)
+  - maxWalkPerPass_m  (was: 750)
+  ~ mlGate.Path : C:\Users\g.zachos\Desktop\Thesis\MC-ISTNs\PROD\..\Model\results_handover_gate\handover_gate.mat  ->  /home/georgez/Desktop/Thesis/MC-ISTNs/PROD/../Model/results_handover_gate/handover_gate.mat
+  ~ mlGateChecks : 294701  ->  4200
+  - numPasses  (was: 300)
+  ~ numRows : 1070977  ->  18050
+  - numSats  (was: 3)
+  + numSteps = 9001
+  + numUsers = 50
+  - numUsersRange  (was: [10 30])
+  - numWorkers  (was: 6)
+  - passWindow_s  (was: 900)
+  - raanBase_deg  (was: -8.9219823)
+  - raanSpan_deg  (was: 18.754924)
+  ~ rlf.source : TR 36.839 V11.1.0 Πίν. 5.2.1.3.1· διαδικασία TS 38.331 §5.3.10  ->  TR 36.839 V11.1.0 Table 5.2.1.3.1; procedure TS 38.331 §5.3.10
+  ~ rngScheme : rng(rngSeed+passIdx, twister) στην αρχή κάθε διέλευσης· διελεύσεις παράλληλα σε ομάδες, εγγραφή με τη σειρά  ->  rng(rngSeed, twister) once at t = 0; the generator state is saved in every checkpoint
+  - satSpacing_deg  (was: 19.693052)
+  - satSpacing_s  (was: 317.34434)
+  ~ simulatedTime_s : 270000  ->  1800
+  ~ sources.bsLayout : TR 38.901 §7.8 Πίν. 7.8-1 (UMa: εξαγωνικό πλέγμα, ISD 500 m, h_BS 25 m)  ->  TR 38.901 §7.8 Table 7.8-1 (UMa: hexagonal layout, ISD 500 m, h_BS 25 m)
+  + sources.constellation = TR 38.821 §6.1.4.2 Option-1 (reference constellation), Walker-Delta at 600 km (Set-1 LEO-600)
+  ~ sources.duration : ITU-R M.2412-0 §7.1 (επαρκές πλήθος drops + αναφορά εύρους διαστημάτων εμπιστοσύνης)· ITU-R M.2514-0 §8.2.4  ->  one continuous run of 100 000 s with 50 UEs (Aggarwal et al., ICSigSys 2026)
+  ~ sources.measAvg : Clarke 1968, αυτοσυσχέτιση ισχύος J0(2*pi*fD*tau)^2 -> ισοδύναμο πλήθος ανεξάρτητων δειγμάτων ανά βήμα  ->  Clarke 1968, power autocorrelation J0(2*pi*fD*tau)^2 -> equivalent number of independent samples per step
+  ~ sources.measFilter : TS 38.331 §5.5.3.2 (Layer 3 filtering, F_n = (1-a)F_{n-1} + a M_n· NOTE 1 k=0· NOTE 2 λογαριθμικό)  ->  TS 38.331 §5.5.3.2 (Layer 3 filtering, F_n = (1-a)F_{n-1} + a M_n; NOTE 1 k=0; NOTE 2 logarithmic domain)
+  ~ sources.measPeriod : TS 38.133 Πίν. 9.2.5.2-1 (FR1 χωρίς DRX: >= 200 ms)  ->  TS 38.133 Table 9.2.5.2-1 (FR1 without DRX: >= 200 ms)
+  ~ sources.mlGate : TS 38.300 §9.2.3.2.1 βήμα 3 (απόφαση HO στον σταθμό) + TR 37.817 §5.3 (AI/ML βελτιστοποίηση κινητικότητας) + Aggarwal et al. ICSigSys 2026 (πρόβλεψη ασταθών HO)· ετικέτα ping-pong TR 36.839 Ορισμός 5  ->  TS 38.300 §9.2.3.2.1 step 3 (HO decision at the source gNB) + TR 37.817 §5.3 (AI/ML mobility optimisation) + Aggarwal et al. ICSigSys 2026 (prediction of unstable HOs); ping-pong label TR 36.839 Definition 5
+  ~ sources.mlReport : TS 38.331 ReportConfigNR reportInterval (ms120, ms240, ...): επανάληψη της αναφοράς όσο ισχύει η συνθήκη εισόδου  ->  TS 38.331 ReportConfigNR reportInterval (ms120, ms240, ...): the report repeats while the entering condition holds
+  - sources.passWindow  (was: TR 38.821 Πίν. 4.2-3 NOTE 1 (visibility time of the satellite))
+  ~ sources.pingPong : 3GPP TR 36.839 (ping-pong: επιστροφή στην αρχική κυψέλη με χρόνο παραμονής < MTS = 1 s)  ->  TR 36.839 Definition 5 (return to the source cell with time-of-stay < MTS = 1 s)
+  ~ sources.satReuse : TR 38.821 §6.1.1.1 Πίν. 6.1.1.1-5 (FRF Option 1 = 1 / Option 2 = 3, εύρος ανά δέσμη προσαρμοσμένο στο FRF) + Σχ. 6.1.1.1-2 (ομοδιαυλικές δέσμες = παρεμβολή)  ->  TR 38.821 §6.1.1.1 Table 6.1.1.1-5 (FRF Option 1 = 1 / Option 2 = 3, bandwidth per beam scaled by FRF) + Figure 6.1.1.1-2 (co-channel beams = interference)
+  - sources.satSpacing  (was: σχεδιαστική επιλογή: οι numSats δορυφόροι είναι ακριβώς όσοι του επιπέδου φαίνονται μέσα στο παράθυρο (βλ. σχόλιο satSpacingS))
+  ~ sources.timeStep : ITU-R M.2412-0 Παρ.1 §5.3.2 (<1 m/βήμα) + TR 38.821 §7.3.2.1.4 Πίν. 7.3.2.1.4-1 (6.61 s)  ->  L1->L3 measurement period 200 ms (TR 36.839 Table 5.3.2.1, TS 38.133 Table 9.2.5.2-1)
+  ~ sources.ueMobility : ITU-R M.2412-0 §8.4 ΠΙΝΑΚΑΣ 5 b)/c) (3 km/h, τυχαία ομοιόμορφη κατεύθυνση)  ->  ITU-R M.2412-0 §8.4 Table 5 b)/c) (3 km/h, uniformly random direction)
+  ~ sources.validity : TR 38.901 §7.4.1 Πίν. 7.4.1-1 (10 m - 5 km, h_UT 1.5-22.5 m)  ->  TR 38.901 §7.4.1 Table 7.4.1-1 (10 m - 5 km, h_UT 1.5-22.5 m)
+  ~ userArea : ομοιόμορφα στις κυψέλες των σταθμών (TR 38.901 Πίν. 7.2-1)  ->  uniform over the cells of the sites (TR 38.901 Table 7.2-1); wrap-around keeps the UEs in the layout
+  - userMaxDistNearestBs_m  (was: 1038.6751)
+  + userMobility = straight line at 3 km/h in a uniformly random direction (M.2412-0 §8.4); a new random direction when the next step would come closer than userMinDistBs_m to a site
+  + walker.F = 2
+  + walker.P = 9
+  + walker.T = 108
+  + walker.altitude_m = 600000
+  + walker.inclination_deg = 53
+  + walker.minMaxElevation_deg = 25.206057
+  + walker.source = TR 38.821 §6.1.4.2 Option-1 (reference constellation); T/P/F = smallest T with a satellite >= 20 deg over the whole area for the whole run (computed by the study)
+  - zenithVisibility_s  (was: 369.37735)

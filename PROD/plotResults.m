@@ -5,14 +5,13 @@ function files = plotResults(resultsMat, outDir)
 %   plotResults()                                    % Results/simulation_results.mat
 %   plotResults('Results/simulation_results.mat', 'Results')
 %
-% Γραφήματα (όλα με 95% CI στις 300 διελεύσεις, M.2412-0 §7.1):
-%   policy_gain.png      υβριδικό TN-NTN έναντι μόνο TN / μόνο NTN (κατά ζεύγη)
+% Γραφήματα (μέσοι όροι σε όλη τη συνεχή εκτέλεση):
+%   policy_gain.png      υβριδικό TN-NTN έναντι μόνο TN / μόνο NTN
 %   mlb_gain.png         συνεισφορά του MLB (TS 38.300 §15.5.1)
 %   ml_gain.png          συνεισφορά της απόφασης ML (TR 37.817 §5.3)
 %   handover_rates.png   HO, ping-pong, RLF, αποτυχίες HO ανά πολιτική (TR 36.839)
-%   convergence.png      σύγκλιση των 95% CI
-%   reference_pass.png   χρονική εξέλιξη της διέλευσης αναφοράς
-%   network_snapshot.png τοπολογία στη μέγιστη ανύψωση της διέλευσης αναφοράς
+%   reference_window.png χρονική εξέλιξη στο πρώτο τμήμα της εκτέλεσης
+%   network_snapshot.png τοπολογία στη μέγιστη ανύψωση του πρώτου τμήματος
 if nargin < 1 || isempty(resultsMat)
     resultsMat = fullfile(fileparts(mfilename('fullpath')), '..', 'Results', 'simulation_results.mat');
 end
@@ -30,13 +29,15 @@ pol = policyArray(R.policyTable);
 files = {};
 files{end+1} = plotPolicyGain(R.pairedTable, P, fullfile(outDir, 'policy_gain.png'));
 files{end+1} = plotMlbGain(R.pairedTable, P, fullfile(outDir, 'mlb_gain.png'));
+if any(R.pairedTable.Policy == "MultiConn")
+    files{end+1} = plotMcGain(R.pairedTable, pol, P, fullfile(outDir, 'mc_gain.png'));
+end
 if any(R.pairedTable.Policy == "ActualMLBML")
     files{end+1} = plotMlGain(R.pairedTable, P, fullfile(outDir, 'ml_gain.png'));
 end
 files{end+1} = plotHandoverRates(pol, P, fullfile(outDir, 'handover_rates.png'));
-files{end+1} = plotConvergence(R.convTable, P, fullfile(outDir, 'convergence.png'));
-if ~isempty(R.refPassTable)
-    files{end+1} = plotReferencePass(R.refPassTable, P, fullfile(outDir, 'reference_pass.png'));
+if ~isempty(R.refChunkTable)
+    files{end+1} = plotReferencePass(R.refChunkTable, P, fullfile(outDir, 'reference_window.png'));
 end
 if isfield(P, 'refSnapshot') && ~isempty(fieldnames(P.refSnapshot))
     f = fullfile(outDir, 'network_snapshot.png');
@@ -85,8 +86,7 @@ for j = 1:2
     xlabel(ax, 'Change [percentage points]');
 end
 title(tl, 'Hybrid TN–NTN network vs single-layer networks', 'FontWeight', 'bold', 'FontSize', 10);
-subtitle(tl, {sprintf('Paired difference per pass (hybrid − baseline): mean and 95%% CI over %d passes', ...
-    P.numPasses), sprintf(['Available spectrum of the hybrid network: %+.0f%% vs TN only, %+.0f%% vs NTN only; ' ...
+subtitle(tl, {runNote(P, 'Difference of the run means (hybrid − baseline)'), sprintf(['Available spectrum of the hybrid network: %+.0f%% vs TN only, %+.0f%% vs NTN only; ' ...
     'spectral efficiency per available Hz'], spec(1), spec(2)), legendNote()}, ...
     'FontSize', 7.5, 'Color', C.muted);
 saveThesisFigure(fig, f);
@@ -124,16 +124,64 @@ addLegend(tl, C.cat, pairLbl);
 title(tl, 'Mobility load balancing (MLB, TS 38.300 §15.5.1)', 'FontWeight', 'bold', 'FontSize', 10);
 subtitle(tl, {sprintf(['A3 cell offset = %g dB × virtual-load difference (Nasri & Altman), ' ...
     'virtual load per Awada et al.'], P.mlbMaxOffsetDb), ...
-    sprintf('Paired difference per pass: mean and 95%% CI over %d passes; (×r): ratio to the baseline', ...
-    P.numPasses), legendNote()}, 'FontSize', 7.5, 'Color', C.muted);
+    runNote(P, 'Difference of the run means; (×r): ratio to the baseline'), legendNote()}, 'FontSize', 7.5, 'Color', C.muted);
+saveThesisFigure(fig, f);
+end
+
+function f = plotMcGain(T, pol, P, f)
+% Πολυσυνδεσιμότητα (MR-DC, TS 37.340) έναντι μονής σύνδεσης: διαφορά των μέσων όρων.
+C = thesisColors();
+bases = ["Actual","TerrestrialOnly","SatelliteOnly"];
+baseLbl = {'vs hybrid (single connectivity)', 'vs TN only', 'vs NTN only'};
+relRows = {'MeanCapacity_Mbps','Mean user rate',1; 'TotalRate_Mbps','Network throughput',1; ...
+           'BitPerJouleRf','Energy efficiency (RF)',1; 'SpectralEff_bpsHz','Spectral efficiency',1};
+mobRows = {'HoRate_perUserMin','MN handover rate',-1; 'RlfRate_perUserMin','RLF rate (MN)',-1; ...
+           'HoFailRate_perUserMin','HO failure rate (MN)',-1};
+ppRows  = {'FracServed','Users meeting the SE target',1; 'FracOutage','Users without a usable link',-1};
+
+fig = thesisFigure(17, 14);
+tl = tiledlayout(fig, 2, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
+spec = {relRows,'rel','(a) Throughput and energy','Change [%]'; ...
+        mobRows,'rel','(b) Mobility events of the MN','Change [%]'; ...
+        ppRows,'pp','(c) Share of users','Change [percentage points]'};
+for t = 1:3
+    rows = spec{t,1};
+    ax = nexttile(tl, t);
+    [V, H, B] = gainMatrix(T, [repmat("MultiConn", 3, 1), bases(:)], rows(:,1), spec{t,2});
+    forestPanel(ax, rows(:,2), cell2mat(rows(:,3)), V, H, C.cat(1:3,:), spec{t,2}, B);
+    title(ax, spec{t,3}, 'FontWeight', 'normal');
+    xlabel(ax, spec{t,4});
+end
+% (d) διαδικασίες του SN (TS 37.340 §10.2, §10.4, §10.5) και χρήστες με SN
+ax = nexttile(tl, 4); hold(ax, 'on');
+iMc = find(strcmp(pol.names, 'MultiConn'), 1);
+keys = {'SnAddRate_perUserMin','SN addition'; 'SnChangeRate_perUserMin','SN change'; ...
+        'SnReleaseRate_perUserMin','SN release'; 'ScgFailRate_perUserMin','SCG failure'};
+m = zeros(size(keys,1),1);
+for k = 1:size(keys,1)
+    v = pol.get(keys{k,1});
+    m(k) = v(iMc);
+end
+barh(ax, 1:numel(m), m, 'BarWidth', 0.62, 'FaceColor', C.cat(1,:), 'EdgeColor', 'none');
+barLabels(ax, m, zeros(size(m)), '%.3f');
+finishBarAxes(ax, keys(:,2), true, m);
+frac = pol.get('FracMultiConn');
+title(ax, sprintf('(d) SN procedures (%.0f%% of UEs with SN)', 100*frac(iMc)), 'FontWeight', 'normal');
+xlabel(ax, 'Per user per minute');
+addLegend(tl, C.cat(1:3,:), baseLbl);
+title(tl, 'Multi-connectivity TN–NTN (MR-DC, TS 37.340; TR 38.821 §5.3)', ...
+    'FontWeight', 'bold', 'FontSize', 10);
+subtitle(tl, {'MN: the node of the hybrid policy (TN or NTN); SN: the best node of the other layer; rate = MN + SN (split bearer)', ...
+    runNote(P, 'Difference of the run means'), legendNote()}, 'FontSize', 7.5, 'Color', C.muted);
 saveThesisFigure(fig, f);
 end
 
 function f = plotMlGain(T, P, f)
 % Συνεισφορά της απόφασης ML: ίδια πολιτική με και χωρίς ML.
 C = thesisColors();
-pairs = ["ActualML","Actual"; "ActualMLBML","ActualMLB"];
-pairLbl = {'Hybrid: with vs without ML', 'Hybrid + MLB: with vs without ML'};
+pairs = ["ActualML","Actual"; "ActualMLBML","ActualMLB"; "MultiConnML","MultiConn"];
+pairLbl = {'Hybrid: with vs without ML', 'Hybrid + MLB: with vs without ML', ...
+           'Multi-connectivity: with vs without ML'};
 mobRows = {'PingPongRate_perUserMin','Ping-pong rate',-1; 'HoRate_perUserMin','Handover rate',-1; ...
            'HoRateTerrTerr_perUserMin','  of which TN–TN',-1; 'RlfRate_perUserMin','RLF rate',-1; ...
            'HoFailRate_perUserMin','HO failure rate',-1};
@@ -155,27 +203,32 @@ for t = 1:4
     if t == 4
         B = [];   % ο ρυθμός αναμονών της βάσης είναι 0: χωρίς λόγο
     end
-    forestPanel(ax, rows(:,2), cell2mat(rows(:,3)), V, H, C.cat(1:2,:), spec{t,2}, B);
+    forestPanel(ax, rows(:,2), cell2mat(rows(:,3)), V, H, C.cat(1:3,:), spec{t,2}, B);
     title(ax, spec{t,3}, 'FontWeight', 'normal');
     xlabel(ax, spec{t,4});
     ax.XAxis.Exponent = 0;
 end
-addLegend(tl, C.cat(1:2,:), pairLbl);
+addLegend(tl, C.cat(1:3,:), pairLbl);
 title(tl, 'ML-assisted handover decision at the gNB (TS 38.300 §9.2.3.2.1, TR 37.817 §5.3)', ...
     'FontWeight', 'bold', 'FontSize', 10);
 gateTxt = '';
 if isfield(P, 'gate') && ~isempty(P.gate)
-    gateTxt = sprintf(['Random forest, %d trees: A3-triggered HO deferred if P(ping-pong) > %.3f, ' ...
-        're-evaluated every %d ms (reportInterval)'], P.gate.NumTrees, P.gate.Threshold, ...
+    if isfield(P.gate, 'Type') && strcmp(P.gate.Type, 'LSTM')
+        mdl = sprintf('LSTM on the last 2 s of measurements (hidden %d)', P.gate.Hidden);
+    else
+        mdl = sprintf('Random forest, %d trees', P.gate.NumTrees);
+    end
+    gateTxt = sprintf(['%s: A3-triggered HO deferred if P(ping-pong) > %.3f, ' ...
+        're-evaluated every %d ms (reportInterval)'], mdl, P.gate.Threshold, ...
         P.mlReportIntervalMs);
 end
-subtitle(tl, {gateTxt, sprintf('Paired difference per pass: mean and 95%% CI over %d passes', P.numPasses), ...
+subtitle(tl, {gateTxt, runNote(P, 'Difference of the run means'), ...
     legendNote()}, 'FontSize', 7.5, 'Color', C.muted);
 saveThesisFigure(fig, f);
 end
 
 function f = plotHandoverRates(pol, P, f)
-% Απόλυτα επίπεδα ανά πολιτική (μέσος όρος διελεύσεων, 95% CI).
+% Απόλυτα επίπεδα ανά πολιτική (μέσος όρος της εκτέλεσης).
 C = thesisColors();
 names = pol.names;
 nP = numel(names);
@@ -198,7 +251,6 @@ b = barh(ax, 1:nP, S(:,keep), 'stacked', 'BarWidth', 0.62, 'EdgeColor', 'w', 'Li
 kc = typeCol(keep,:);
 for k = 1:numel(b), b(k).FaceColor = kc(k,:); end
 [m, hw] = meanCi(pol.get('HoRate_perUserMin'));
-errorbar(ax, m, 1:nP, hw, 'horizontal', 'k', 'LineStyle', 'none', 'LineWidth', 0.8, 'CapSize', 3);
 barLabels(ax, m, hw, '%.2f');
 finishBarAxes(ax, lbl, true, m + hw);
 xlim(ax, [0 1.75*max(m + hw)]);
@@ -218,60 +270,20 @@ for t = 1:3
     ax = nexttile(tl, t + 1); hold(ax, 'on');
     [m, hw] = meanCi(spec{t,2} * pol.get(spec{t,1}));
     barh(ax, 1:nP, m, 'BarWidth', 0.62, 'FaceColor', C.neutral, 'EdgeColor', 'none');
-    errorbar(ax, m, 1:nP, hw, 'horizontal', 'k', 'LineStyle', 'none', 'LineWidth', 0.8, 'CapSize', 3);
     barLabels(ax, m, hw, spec{t,3});
     finishBarAxes(ax, lbl, t == 2, m + hw);
     title(ax, spec{t,4}, 'FontWeight', 'normal');
     xlabel(ax, spec{t,5});
 end
 title(tl, 'Mobility performance per policy', 'FontWeight', 'bold', 'FontSize', 10);
-subtitle(tl, sprintf(['Mean over %d passes with 95%% CI; A3 with Hys = %g dB, TTT = %d ms; ' ...
-    'definitions per TR 36.839'], P.numPasses, P.hysteresisDb, P.timeToTriggerMs), ...
-    'FontSize', 7.5, 'Color', C.muted);
-saveThesisFigure(fig, f);
-end
-
-function f = plotConvergence(conv, P, f)
-% Ημιεύρος 95% CI του μέσου όρου ως συνάρτηση του πλήθους διελεύσεων.
-C = thesisColors();
-n = conv.PassID;
-k = @(name) find(strcmp(P.kpiNames, name), 1);
-fig = thesisFigure(17, 6.5);
-tl = tiledlayout(fig, 1, 3, 'TileSpacing', 'compact', 'Padding', 'compact');
-
-ax = nexttile(tl); hold(ax, 'on');
-plotCi(ax, n, 100*conv.RelCI_MeanCapacity_Mbps, C.cat(1,:), 'Mean user rate');
-plotCi(ax, n, 100*conv.RelCI_MeanBitPerJouleRf, C.cat(2,:), 'Energy efficiency');
-yline(ax, 100*P.ciTolerance, '--', 'Color', C.text, 'LineWidth', 0.9, 'HandleVisibility', 'off');
-text(ax, (n(1) + n(end))/2, 100*P.ciTolerance, sprintf('target %g%%', 100*P.ciTolerance), ...
-    'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', 'FontSize', 7.5, 'Color', C.muted);
-ylim(ax, [0 3*100*P.ciTolerance]);
-convAxes(ax, '(a) Relative half-width [%]', n);
-
-ax = nexttile(tl); hold(ax, 'on');
-plotCi(ax, n, 100*conv.RelCI_FracServed, C.cat(1,:), 'SE target met');
-plotCi(ax, n, 100*conv.RelCI_FracSatellite, C.cat(2,:), 'Served by NTN');
-yline(ax, 100*P.ciToleranceFrac, '--', 'Color', C.text, 'LineWidth', 0.9, 'HandleVisibility', 'off');
-text(ax, (n(1) + n(end))/2, 100*P.ciToleranceFrac, sprintf('target %g pp', 100*P.ciToleranceFrac), ...
-    'HorizontalAlignment', 'center', 'VerticalAlignment', 'top', 'FontSize', 7.5, 'Color', C.muted);
-ylim(ax, [0 3*100*P.ciToleranceFrac]);
-convAxes(ax, '(b) Absolute half-width [pp]', n);
-
-ax = nexttile(tl); hold(ax, 'on');
-hwSinr = conv.RelCI_MeanSinr_dB .* abs(conv.Mean_MeanSinr_dB);
-plotCi(ax, n, hwSinr, C.cat(1,:), 'Mean SINR');
-ylim(ax, [0 max(1, 1.5*hwSinr(end))]);   % λίγες διελεύσεις: μεγαλύτερο ημιεύρος
-convAxes(ax, '(c) Half-width [dB], no target', n);
-
-title(tl, 'Convergence of the 95% confidence intervals (ITU-R M.2412-0 §7.1)', ...
-    'FontWeight', 'bold', 'FontSize', 10);
-subtitle(tl, sprintf('Hybrid TN–NTN policy; one sample per pass (the independent unit); %d passes', n(end)), ...
+subtitle(tl, runNote(P, sprintf(['Mean over the run; A3 with Hys = %g dB, TTT = %d ms; ' ...
+    'definitions per TR 36.839'], P.hysteresisDb, P.timeToTriggerMs)), ...
     'FontSize', 7.5, 'Color', C.muted);
 saveThesisFigure(fig, f);
 end
 
 function f = plotReferencePass(T, P, f)
-% Χρονική εξέλιξη της διέλευσης αναφοράς (διέλευση 1, πολιτική Actual).
+% Χρονική εξέλιξη στο πρώτο τμήμα της εκτέλεσης (πολιτική Actual).
 C = thesisColors();
 T = sortrows(T, {'Step','UserID'});
 nU = T.NumUsers(1);
@@ -289,7 +301,7 @@ yline(ax, P.satMinElevationDeg, '--', 'Color', C.text, 'LineWidth', 0.9);
 text(ax, tS(1) + 0.01*(tS(end) - tS(1)), P.satMinElevationDeg, sprintf('elevation mask %g°', P.satMinElevationDeg), ...
     'HorizontalAlignment', 'left', 'VerticalAlignment', 'top', 'FontSize', 7.5, 'Color', C.muted);
 ylabel(ax, 'Elevation [°]');
-title(ax, '(a) Elevation of the best visible satellite', 'FontWeight', 'normal');
+title(ax, '(a) Elevation of the best satellite', 'FontWeight', 'normal');
 timeAxes(ax, tS, false);
 
 ax = nexttile(tl); hold(ax, 'on');
@@ -316,7 +328,7 @@ ylabel(ax, 'Rate [Mbps]');
 title(ax, '(d) User rate', 'FontWeight', 'normal');
 timeAxes(ax, tS, true);
 
-title(tl, sprintf('Reference pass (pass 1, %d users, hybrid TN–NTN policy)', nU), ...
+title(tl, sprintf('Reference window (first %g s of the run, %d users, hybrid TN–NTN policy)', P.chunkS, nU), ...
     'FontWeight', 'bold', 'FontSize', 10);
 subtitle(tl, {sprintf('Time step %g s; line: median over users; band: 10th–90th percentile', tS(2) - tS(1)), ...
     'Users without a usable link are excluded from (c) and (d)'}, 'FontSize', 7.5, 'Color', C.muted);
@@ -328,14 +340,11 @@ end
 % =====================================================================
 
 function pol = policyArray(policyTable)
-% Πίνακας (διέλευση x πολιτική) για κάθε δείκτη του policyTable.
-names = unique(policyTable.Policy, 'stable');
-nPass = max(policyTable.PassID);
+% Μέσος όρος της εκτέλεσης ανά πολιτική (γραμμή 1 x πολιτική) για κάθε δείκτη.
+names = policyTable.Policy;
 pol = struct();
 pol.names = cellstr(names(:))';
-pol.get = @(metric) reshape(policyTable.(metric), numel(names), nPass)';
-assert(isequal(policyTable.Policy, repmat(names(:), nPass, 1)), ...
-    'plotResults:PolicyOrder', 'policyTable is not ordered by pass and policy.');
+pol.get = @(metric) policyTable.(metric)(:)';
 end
 
 function [m, hw, base] = pairStat(T, policy, baseline, metric)
@@ -343,7 +352,7 @@ r = find(T.Policy == policy & T.Baseline == baseline & T.Metric == metric, 1);
 if isempty(r)
     m = NaN; hw = NaN; base = NaN;
 else
-    m = T.MeanDiff(r); hw = T.CI95HalfWidth(r); base = T.BaselineMean(r);
+    m = T.MeanDiff(r); hw = 0; base = T.BaselineMean(r);
 end
 end
 
@@ -377,8 +386,8 @@ end
 end
 
 function forestPanel(ax, labels, dirs, V, H, cols, kind, B, showY)
-% Γραμμές = δείκτες, ένα σημείο ανά σύγκριση με 95% CI. Γεμάτο σημείο: το
-% CI δεν περιέχει το 0. Στα 'abs' με βάση B, σε παρένθεση ο λόγος προς τη βάση.
+% Γραμμές = δείκτες, ένα σημείο ανά σύγκριση (διαφορά των μέσων όρων της
+% εκτέλεσης). Στα 'abs' με βάση B, σε παρένθεση ο λόγος προς τη βάση.
 if nargin < 8
     B = [];
 end
@@ -394,7 +403,7 @@ end
 lo = min([0; V(:) - H(:)], [], 'omitnan');
 hi = max([0; V(:) + H(:)], [], 'omitnan');
 span = max(hi - lo, eps);
-pad = 0.02*span;
+pad = 0.045*span;
 xline(ax, 0, '-', 'Color', [0.35 0.35 0.35], 'LineWidth', 0.7, 'HandleVisibility', 'off');
 for r = 1:nR
     for c = 1:nC
@@ -404,18 +413,12 @@ for r = 1:nR
         end
         y = r + off(min(c, numel(off)));
         col = cols(min(c, size(cols,1)), :);
-        sig = (v - h > 0) || (v + h < 0);
-        plot(ax, [v - h, v + h], [y y], '-', 'Color', col, 'LineWidth', 1.3, 'HandleVisibility', 'off');
-        face = 'w';
-        if sig, face = col; end
-        plot(ax, v, y, 'o', 'MarkerSize', 5, 'MarkerFaceColor', face, 'MarkerEdgeColor', col, ...
+        plot(ax, [0 v], [y y], '-', 'Color', col, 'LineWidth', 1.3, 'HandleVisibility', 'off');
+        plot(ax, v, y, 'o', 'MarkerSize', 5, 'MarkerFaceColor', col, 'MarkerEdgeColor', col, ...
             'LineWidth', 1.1, 'HandleVisibility', 'off');
         txt = fmtVal(v, kind);
         if strcmp(kind, 'abs') && ~isempty(B) && isfinite(B(r,c)) && abs(B(r,c)) > eps
             txt = sprintf('%s (×%.2g)', txt, (B(r,c) + v)/B(r,c));
-        end
-        if ~sig
-            txt = [txt ' ns']; %#ok<AGROW>
         end
         if v >= 0
             text(ax, v + h + pad, y, txt, 'HorizontalAlignment', 'left', 'FontSize', 7.5, ...
@@ -446,7 +449,7 @@ ax.YAxis.TickLabelColor = [0.15 0.15 0.15];
 end
 
 function s = legendNote()
-s = 'Filled marker: 95% CI excludes 0 (open: ns); \uparrow / \downarrow: direction of improvement';
+s = '\uparrow / \downarrow: direction of improvement';
 end
 
 function s = fmtVal(v, kind)
@@ -482,8 +485,14 @@ lgd.Layout.Tile = 'south';
 end
 
 function [m, hw] = meanCi(X)
+% Μέσος όρος της εκτέλεσης· χωρίς διάστημα (hw = 0).
 m  = mean(X, 1, 'omitnan')';
-hw = (1.96 * std(X, 0, 1, 'omitnan') ./ sqrt(sum(isfinite(X), 1)))';
+hw = zeros(size(m));
+end
+
+function s = runNote(P, what)
+s = sprintf('%s; one continuous run of %.0f s (%.1f h) with %d UEs', what, ...
+    P.simDurationS, P.simDurationS/3600, P.numUsers);
 end
 
 function barLabels(ax, m, hw, fmt)
@@ -510,19 +519,6 @@ end
 ax.XGrid = 'on';
 ax.YAxis.Color = 'none';
 ax.YAxis.TickLabelColor = [0.15 0.15 0.15];
-hold(ax, 'off');
-end
-
-function plotCi(ax, n, y, col, name)
-plot(ax, n, y, '-', 'Color', col, 'LineWidth', 1.2, 'DisplayName', name);
-end
-
-function convAxes(ax, ttl, n)
-grid(ax, 'on');
-xlim(ax, [n(1) max(n(end), n(1) + 1)]);
-xlabel(ax, 'Number of passes');
-title(ax, ttl, 'FontWeight', 'normal');
-legend(ax, 'Location', 'northeast', 'FontSize', 7.5);
 hold(ax, 'off');
 end
 
@@ -555,6 +551,8 @@ switch char(name)
     case 'TerrestrialOnlyMLB', s = 'TN only + MLB';
     case 'ActualML',           s = 'Hybrid + ML';
     case 'ActualMLBML',        s = 'Hybrid + MLB + ML';
+    case 'MultiConn',          s = 'Multi-connectivity';
+    case 'MultiConnML',        s = 'Multi-conn. + ML';
     otherwise,                 s = char(name);
 end
 end

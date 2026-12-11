@@ -1,0 +1,13 @@
+Compared with 20261211_104548_runSimulation_test-mc
+
+  ~ checksRun : 4500  ->  9000
+  ~ datasetBytes : 3149273  ->  6322863
+  ~ datasetPath : /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test2/Dataset/dataset.csv  ->  /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test3/Dataset/dataset.csv
+  ~ datasetSha256 : 373206f611f824e9e447e86a9bf33b0015f6cbfa4aedc5882f47aef0ef3c4203  ->  9766fc7088bf7a6591b635cf40fa04bac26133a6a56ead6eb691de545e61ae6c
+  ~ handoverEvents : 3002  ->  6548
+  ~ handoverEventsPath : /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test2/Dataset/handover_events.mat  ->  /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test3/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : 6d0483e1aa3d9e9976795e97de5d34e592b568ac79bc5c28dab74d7a0f8ce073  ->  7f1273096bd23c1755ee3a4b8614857e6528e9c67e230117c4489dc139fe18d6
+  ~ numRows : 9000  ->  18000
+  ~ numSteps : 4500  ->  9000
+  ~ rngSeed : 42  ->  7
+  ~ simulatedTime_s : 900  ->  1800
