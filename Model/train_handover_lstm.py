@@ -1,12 +1,13 @@
 """
 Model/train_handover_lstm.py
 
-Προβλέπει αν μια εντολή handover θα καταλήξει σε ping-pong από την ακολουθία των
+Προβλέπει αν μια εντολή handover θα καταλήξει σε Short ToS από την ακολουθία των
 μετρήσεων πριν από την απόφαση (LSTM, Hochreiter & Schmidhuber 1997). Αν ναι, ο
 σταθμός περιμένει την επόμενη αναφορά A3 (TS 38.300 §9.2.3.2.1· TR 37.817 §5.3).
 
-Ετικέτα (μόνο για την εκπαίδευση): επιστροφή στον FromNode με HO εντός MTS = 1 s
-(TR 36.839 Ορισμός 5). Σε λειτουργία το μοντέλο βλέπει μόνο ό,τι γνωρίζει ο gNB τη
+Ετικέτα (μόνο για την εκπαίδευση): Short ToS, δηλαδή παραμονή στον ToNode μικρότερη
+από MTS = 1 s που λήγει με επόμενο επιτυχές HO, προς οποιονδήποτε κόμβο (TR 36.839
+§5.4.3 Ορισμός 9, §5.2.2: "un-necessary handover"). Σε λειτουργία το μοντέλο βλέπει μόνο ό,τι γνωρίζει ο gNB τη
 στιγμή της απόφασης: την ακολουθία των φιλτραρισμένων μετρήσεων των 2 s πριν
 (Aggarwal et al.) και τα στατικά χαρακτηριστικά του handover.
 
@@ -115,8 +116,8 @@ def load_events(path: Path):
 
 
 def label(df: pd.DataFrame, max_stay: float) -> np.ndarray:
-    return ((df["Outcome"] == "HO") & (df["NextNode"] == df["FromNode"])
-            & (df["NextCause"] == "HO") & (df["StayTo_s"] <= max_stay + 1e-9)).to_numpy().astype(int)
+    return ((df["Outcome"] == "HO") & (df["NextCause"] == "HO")
+            & (df["StayTo_s"] <= max_stay + 1e-9)).to_numpy().astype(int)
 
 
 class Scaler:
@@ -142,7 +143,7 @@ class Scaler:
         return np.concatenate([s, avail], axis=2).astype(np.float32), x.astype(np.float32)
 
 
-class PingPongLSTM(nn.Module):
+class ShortTosLSTM(nn.Module):
     def __init__(self, n_seq, n_stat, hidden):
         super().__init__()
         self.lstm = nn.LSTM(n_seq, hidden, batch_first=True)
@@ -168,7 +169,7 @@ def predict(model, seq, stat):
 def fit(seq, stat, y, hidden, seq_va=None, stat_va=None, y_va=None, epochs=None):
     """Adam + BCE· με σύνολο επικύρωσης: πρόωρη διακοπή στο AP. Επιστρέφει μοντέλο και εποχές."""
     torch.manual_seed(RANDOM_STATE)
-    model = PingPongLSTM(seq.shape[2], stat.shape[1], hidden)
+    model = ShortTosLSTM(seq.shape[2], stat.shape[1], hidden)
     opt = torch.optim.Adam(model.parameters(), lr=LR)
     loss_fn = nn.BCEWithLogitsLoss()
     S, X, Y = torch.from_numpy(seq), torch.from_numpy(stat), torch.from_numpy(y.astype(np.float32))
@@ -241,13 +242,13 @@ def plot_pr(y, p, ap, threshold, path):
     fig, ax = plt.subplots(figsize=(11 * CM, 9 * CM))
     ax.plot(rec, prec, lw=1.5, color=BLUE, label=f"LSTM (AP = {ap:.3f})")
     ax.axhline(y.mean(), color=NEUTRAL, ls=":", lw=1.2,
-               label=f"No-skill classifier (ping-pong prevalence {100*y.mean():.2f}%)")
+               label=f"No-skill classifier (Short ToS prevalence {100*y.mean():.2f}%)")
     pt_p = precision_score(y, p > threshold, zero_division=0)
     pt_r = recall_score(y, p > threshold)
     ax.plot(pt_r, pt_p, "o", color=ORANGE, ms=6, label=f"Operating point, threshold {threshold:.3f}")
-    ax.set_xlabel("Recall (share of ping-pong handovers held)")
-    ax.set_ylabel("Precision (share of held handovers that were ping-pong)")
-    ax.set_title("Ping-pong prediction on held-out UEs", fontweight="bold")
+    ax.set_xlabel("Recall (share of Short ToS handovers held)")
+    ax.set_ylabel("Precision (share of held handovers that were Short ToS)")
+    ax.set_title("Short ToS prediction on held-out UEs", fontweight="bold")
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.legend(loc="upper right")
@@ -291,12 +292,12 @@ def main():
     stat = df[STATIC].to_numpy(dtype=float)
     groups = df["Group"].to_numpy()
     print(f"Handover commands ({', '.join(TRAIN_POLICIES)}): {len(df)} from {df['Group'].nunique()} UEs, "
-          f"ping-pong {y.sum()} ({100*y.mean():.2f}%) | sequence {seq.shape[1]} steps x {seq.shape[2]}")
+          f"Short ToS {y.sum()} ({100*y.mean():.2f}%) | sequence {seq.shape[1]} steps x {seq.shape[2]}")
 
     gss = GroupShuffleSplit(n_splits=1, test_size=TEST_SIZE, random_state=RANDOM_STATE)
     tr, te = next(gss.split(seq, y, groups))
-    print(f"Training: {len(tr)} ({len(set(groups[tr]))} UEs, {y[tr].sum()} ping-pong) | "
-          f"test: {len(te)} ({len(set(groups[te]))} UEs, {y[te].sum()} ping-pong)")
+    print(f"Training: {len(tr)} ({len(set(groups[tr]))} UEs, {y[tr].sum()} Short ToS) | "
+          f"test: {len(te)} ({len(set(groups[te]))} UEs, {y[te].sum()} Short ToS)")
 
     print(f"Selecting the hidden size ({CV_FOLDS}-fold group CV by UE):")
     cv = {}
@@ -355,7 +356,7 @@ def main():
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
         "versions": {"python": sys.version.split()[0], "torch": torch.__version__,
                      "numpy": np.__version__, "scipy": scipy.__version__, "sklearn": sklearn.__version__},
-        "data": {"files": prov, "policies": list(TRAIN_POLICIES), "pingPongMaxStay_s": max_stay,
+        "data": {"files": prov, "policies": list(TRAIN_POLICIES), "shortTosMaxStay_s": max_stay,
                  "events": int(len(df)), "positives": int(y.sum())},
         "model": {"type": "LSTM (Hochreiter & Schmidhuber 1997) + dense head", "hidden": hidden,
                   "dense": DENSE, "optimizer": "Adam (Kingma & Ba 2015)", "lr": LR, "batch": BATCH,
