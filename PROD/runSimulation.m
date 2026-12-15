@@ -50,7 +50,7 @@ def = struct( ...
     'snAddLoadThreshold', 0.9, ...% φόρτος έως τον οποίο ο SN δέχεται προσθήκη (TS 37.340 §10.2· Majamaa et al., WiMob 2022)
     'trafficModel',  "FTP3", ... % FTP model 3 (TR 38.802 Πίν. A.2.1-1· TR 38.821 Πίν. 6.1.1.1-7)· "FullBuffer" = full buffer
     'ftpPacketMbytes', 0.5, ...  % Mbytes ανά πακέτο (TR 38.821 Πίν. 6.1.1.1-7· TR 38.802 Πίν. A.2.1-1)
-    'ftpLambdaPerS', 0.65, ...   % 1/s ανά χρήστη, επιλεγμένο ώστε η χρήση πόρων των κελιών να είναι 50% (TR 38.802: 25/50/80%· TR 38.821: 20%, 50/60%)· 300 s: 49.1%
+    'ftpLambdaPerS', 0.65, ...   % 1/s ανά χρήστη, επιλεγμένο ώστε η χρήση πόρων των κελιών να είναι 50% (TR 38.802: 25/50/80%· TR 38.821: 20%, 50/60%)· 300 s (256QAM, 80/20% ταχύτητες, Δt 0.1 s): 50.2%
     'mlGatePath', fullfile(thisDir, '..', 'Model', 'results_handover_lstm', 'handover_lstm.mat'), ... % μοντέλο ML (LSTM)· χωρίς αρχείο = χωρίς ML
     'mlReportIntervalMs', 240, ...% ms, reportInterval (TS 38.331 ReportConfigNR)
     'wrapAround',    true, ...   % wrap-around του πλέγματος (TR 38.901)· απαραίτητο στη συνεχή εκτέλεση
@@ -798,7 +798,7 @@ if hasMlGate
     plotInfo.gate = struct('Type', gType, 'NumTrees', mlGateInfo.NumTrees, 'Hidden', gHidden, ...
         'Threshold', mlGateInfo.Threshold);
 end
-save(resultsMat, 'refChunkTable', 'chunkTable', 'policyTable', 'summary', 'plotInfo');
+save(resultsMat, 'refChunkTable', 'chunkTable', 'policyTable', 'summary', 'plotInfo', '-v7.3');
 fprintf('\n');
 outFiles = [{resultsMat}, plotResults(resultsMat, opts.outputDir)];
 

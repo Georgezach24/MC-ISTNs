@@ -58,7 +58,7 @@ noisePowerBS_dBW  = 10*log10(kBoltz * Teq * BW_bs);
 noisePowerSAT_dBW = 10*log10(kBoltz * Teq * satParameters.Bandwidth);
 
 %% ------------------ Ελάχιστο χρησιμοποιήσιμο SINR ------------------
-% SINR του MCS 0 (TS 38.214 Πίν. 5.1.3.1-1)· κάτω από αυτό: εκτός κάλυψης.
+% SINR του MCS 0 (QPSK, R = 120/1024, TS 38.214 Πίν. 5.1.3.1-2)· κάτω από αυτό: εκτός κάλυψης.
 minSpectralEfficiency = 0.2344;                        % bit/s/Hz (MCS 0)
 minUsableSinrDb = 10*log10(2^minSpectralEfficiency - 1); % ≈ -7.53 dB
 
@@ -846,10 +846,11 @@ for u = 1:numUsers
 end
 
 %% ------------------ Κατανομή πόρων, χωρητικότητα, ενέργεια ------------------
-% maxSe: μέγιστη φασματική απόδοση NR (MCS 28, TS 38.214 Πίν. 5.1.3.1-1).
+% maxSe: μέγιστη φασματική απόδοση NR με 256QAM (MCS 27, R = 948/1024, TS 38.214 Πίν. 5.1.3.1-2·
+% QPSK έως 256QAM, TR 38.802).
 alloc = struct('BW_bs', BW_bs, 'pOutPerChainW', pOutPerChainW, ...
                'targetNormalizedSe', targetNormalizedSe, 'numBs', numBs, ...
-               'maxSe', 5.5547, 'minUsableDb', minUsableSinrDb);
+               'maxSe', 7.4063, 'minUsableDb', minUsableSinrDb);
 
 % FTP 3: αφίξεις του βήματος (στην αρχή του) στην ουρά κάθε χρήστη.
 if hasPrevDecision
@@ -1267,7 +1268,7 @@ for l = 1:nL
     else
         nodeBW = satParameters.Bandwidth; nodePowerW = satPowerW;
     end
-    % Shannon με όριο MCS 28· κάτω από MCS 0 (ή χωρίς μέτρηση) ρυθμός 0.
+    % Shannon με όριο το MCS 27 (256QAM)· κάτω από MCS 0 (ή χωρίς μέτρηση) ρυθμός 0.
     if linkSinr(l) >= alloc.minUsableDb
         se = min(log2(1 + 10^(linkSinr(l)/10)), alloc.maxSe);
     else
