@@ -1,0 +1,32 @@
+Compared with 20261211_123649_runSimulation_test-ml
+
+  ~ checksRun : 4500  ->  29005
+  ~ configuration : MultiConn + ML  ->  MultiConn
+  ~ datasetBytes : 3159084  ->  2.2553282e+08
+  ~ datasetPath : /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test6b/Dataset/dataset.csv  ->  /home/georgez/Desktop/Thesis/runs/2026-12-14_full_5801s_ftp3/Dataset/dataset.csv
+  ~ datasetSha256 : e24184eda062314d14947d5026a02d0349dd2639fb6af99030c651db0c77f757  ->  05db6960f1febe7976cda1fc51b877a828a970a96a547d11c64de0295f6290d6
+  ~ durationRule : one continuous run of simDurationS with numUsers UEs; results = mean over the run (Aggarwal et al., ICSigSys 2026)  ->  one continuous run of simDurationS with numUsers UEs; results = mean over the run
+  + ftpLambdaPerS = 0.65
+  + ftpPacketMbytes = 0.5
+  ~ handoverEvents : 845  ->  118303
+  ~ handoverEventsPath : /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/test6b/Dataset/handover_events.mat  ->  /home/georgez/Desktop/Thesis/runs/2026-12-14_full_5801s_ftp3/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : 9595d4ece42122f3d8393ec0b8cb87c23a04b136d46a8f850092c6b516f7434a  ->  2f861522b4e5687dd383a030ac6324138b58d9be38799eb02e2597736586bf88
+  - mlGate.Features  (was: NumUsers, ReturnToPrev, StayFrom_s, DistFrom_m, DistTo_m, LoadFrom, LoadTo, UsersOnFrom, UsersOnTo, FromSat, ToSat)
+  - mlGate.Hidden  (was: 32)
+  - mlGate.NumTrees  (was: NaN)
+  - mlGate.Path  (was: /tmp/claude-1000/-home-georgez-Desktop-Thesis-MC-ISTNs/67bcca4d-c0d7-4795-a2be-7d6df41edebf/scratchpad/lstm_smoke2/handover_lstm.mat)
+  - mlGate.ReportSteps  (was: 2)
+  - mlGate.SelfTestMaxErr  (was: 5.3130429e-08)
+  - mlGate.SelfTestSamples  (was: 269)
+  - mlGate.Sha256  (was: 4de04e90ac719abe49449a7faf71afa3299c338700b5d4acc77c801cab952575)
+  - mlGate.Threshold  (was: 0.54282326)
+  - mlGate.Type  (was: LSTM)
+  ~ mlGateChecks : 845  ->  0
+  ~ numRows : 9000  ->  661770
+  ~ numSteps : 4500  ->  29005
+  ~ numUsers : 50  ->  570
+  ~ policyMetrics : MeanCapacity_Mbps, TotalRate_Mbps, FracServed, FracBelowTarget, FracOutage, BitPerJouleRf, Spectrum_MHz, HoRate_perUserMin, HoRateTerrTerr_perUserMin, HoRateTerrSat_perUserMin, HoRateSatSat_perUserMin, PingPongRate_perUserMin, RlfRate_perUserMin, RlfRateTerr_perUserMin, RlfRateSat_perUserMin, HoFailRate_perUserMin, FracSatellite, FracMultiConn, SnAddRate_perUserMin, SnChangeRate_perUserMin, ScgFailRate_perUserMin, SnReleaseRate_perUserMin, HoHeldRate_perUserMin, SpectralEff_bpsHz, PingPongFrac, HoFailFrac  ->  MeanCapacity_Mbps, TotalRate_Mbps, FracServed, FracBelowTarget, FracOutage, BitPerJouleRf, Spectrum_MHz, HoRate_perUserMin, HoRateTerrTerr_perUserMin, HoRateTerrSat_perUserMin, HoRateSatSat_perUserMin, PingPongRate_perUserMin, RlfRate_perUserMin, RlfRateTerr_perUserMin, RlfRateSat_perUserMin, HoFailRate_perUserMin, FracSatellite, FracMultiConn, SnAddRate_perUserMin, SnChangeRate_perUserMin, ScgFailRate_perUserMin, SnReleaseRate_perUserMin, RuTerr, RuSat, SpectralEff_bpsHz, PingPongFrac, HoFailFrac
+  ~ simulatedTime_s : 900  ->  5801
+  ~ sources.duration : one continuous run of 100 000 s with 50 UEs (Aggarwal et al., ICSigSys 2026)  ->  one continuous run of one orbital period (5801 s, 600 km) with 10 UEs per cell (ITU-R M.2412-0 §8.4 Table 5)
+  + trafficModel = FTP3
+  ~ walker.minMaxElevation_deg : 25.206057  ->  20.8011

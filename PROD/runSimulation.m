@@ -1,7 +1,8 @@
 function [chunkTable, summary] = runSimulation(opts)
 %RUNSIMULATION Προσομοίωση ISTN (επίγειο UMa + LEO).
 %   Μία συνεχής εκτέλεση simDurationS με numUsers χρήστες που κινούνται χωρίς
-%   διακοπή (100 000 s, 50 UE: Aggarwal et al., ICSigSys 2026). Αποτελέσματα:
+%   διακοπή (5801 s = μία περίοδος τροχιάς στα 600 km· 570 UE = 10 ανά κελί,
+%   M.2412-0 §8.4 Πίν. 5). Αποτελέσματα:
 %   μέσος όρος σε όλη την εκτέλεση. Βήμα 0.2 s. Μία διαμόρφωση: πολυσυνδεσιμότητα
 %   MR-DC (TS 37.340), με απόφαση ML όταν υπάρχει μοντέλο.
 %   Χρήστες 3 km/h, τυχαία κατεύθυνση (M.2412-0 §8.4), wrap-around (TR 38.901).
@@ -19,17 +20,18 @@ if nargin < 1 || isempty(opts)
 end
 thisDir = fileparts(mfilename('fullpath'));
 def = struct( ...
-    'dtSeconds',    0.2, ...    % s, βήμα = περίοδος L1->L3 (TR 36.839 Πίν. 5.3.2.1, TS 38.133 Πίν. 9.2.5.2-1)
-    'ueSpeedKmh',   3, ...      % km/h, πεζός χρήστης (M.2412 ΠΙΝ. 5 b/c)
-    'simDurationS', 100000, ... % s, μία συνεχής εκτέλεση (Aggarwal et al.: 100 000 s)
-    'numUsers',     50, ...     % χρήστες σε όλη την εκτέλεση (Aggarwal et al.: 50 UE)
+    'dtSeconds',    0.1, ...    % s, <= 1 m/βήμα στα 30 km/h (M.2412-0 Annex 1 §5.3.2)· L3 κλιμακωμένο στα 200 ms (TR 36.839 §5.2.4)
+    'ueSpeedKmh',   [3 30], ... % km/h ανά κατηγορία: πεζοί, σε αυτοκίνητο (TR 38.913 §6.1.4· M.2412 Πίν. 5)
+    'ueSpeedShare', [0.8 0.2], ... % μερίδιο χρηστών ανά κατηγορία (TR 38.913 §6.1.4: 80% / 20%)
+    'simDurationS', 5801, ...   % s, μία συνεχής εκτέλεση = μία περίοδος τροχιάς του αστερισμού (600 km)
+    'numUsers',     570, ...    % χρήστες: 10 ανά κελί (M.2412-0 §8.4 Πίν. 5: 10 UEs per TRxP) x 57 κελιά
     'walkerT',      108, ...    % Walker-Delta i:T/P/F (TR 38.821 §6.1.4.2 Option-1): πλήθος δορυφόρων
     'walkerP',      9, ...      %   τροχιακά επίπεδα
     'walkerF',      2, ...      %   phasing· το μικρότερο T με δορυφόρο >= 20° σε όλη την περιοχή
     'chunkS',       900, ...    % s, σημείο ελέγχου και εγγραφή του dataset (δεν αλλάζει τα αποτελέσματα)
-    'datasetStride', 25, ...    % κάθε πόσα βήματα γράφεται γραμμή στο dataset (25 x 0.2 s = 5 s)
+    'datasetStride', 50, ...    % κάθε πόσα βήματα γράφεται γραμμή στο dataset (50 x 0.1 s = 5 s)
     'hysteresisDb',  3, ...      % TS 38.331 §6.3.2: 0..15 dB, βήμα 0.5 dB (τιμή πεδίου 6)
-    'timeToTriggerMs', 480, ...  % TR 36.839 Πίν. 5.3.2.1 Set 1 (με offset 3 dB, K = 4)· 3 βήματα στο Δt = 0.2 s
+    'timeToTriggerMs', 480, ...  % TR 36.839 Πίν. 5.3.2.1 Set 1 (με offset 3 dB, K = 4)· 5 βήματα στο Δt = 0.1 s
     'pingPongMtsS',  1, ...      % s, ελάχιστος χρόνος παραμονής (MTS) για τον ορισμό του ping-pong
     'rlfQoutDb',    -8, ...      % dB, κατώφλι out-of-sync (TR 36.839 Πίν. 5.2.1.3.1)
     'rlfQinDb',     -6, ...      % dB, κατώφλι in-sync (TR 36.839 Πίν. 5.2.1.3.1)
@@ -44,6 +46,11 @@ def = struct( ...
     'bsIsdM',        500, ...    % m, απόσταση σταθμών (TR 38.901 Πίν. 7.8-1, UMa)
     'satFreqReuse',  1, ...      % TR 38.821 Πίν. 6.1.1.1-5: Option 1 = 1, Option 2 = 3
     'loadReportPeriodMs', 1000, ...% ms, Reporting Periodicity της αναφοράς φόρτου (TS 38.423 §9.1.3.18)
+    'mlbMaxOffsetDb', 6, ...     % dB, MLB στο A3 του MN (TS 38.300 §15.5.1): HMmax - f(0) του Nasri & Altman (arXiv:1307.1212)
+    'snAddLoadThreshold', 0.9, ...% φόρτος έως τον οποίο ο SN δέχεται προσθήκη (TS 37.340 §10.2· Majamaa et al., WiMob 2022)
+    'trafficModel',  "FTP3", ... % FTP model 3 (TR 38.802 Πίν. A.2.1-1· TR 38.821 Πίν. 6.1.1.1-7)· "FullBuffer" = full buffer
+    'ftpPacketMbytes', 0.5, ...  % Mbytes ανά πακέτο (TR 38.821 Πίν. 6.1.1.1-7· TR 38.802 Πίν. A.2.1-1)
+    'ftpLambdaPerS', 0.65, ...   % 1/s ανά χρήστη, επιλεγμένο ώστε η χρήση πόρων των κελιών να είναι 50% (TR 38.802: 25/50/80%· TR 38.821: 20%, 50/60%)· 300 s: 49.1%
     'mlGatePath', fullfile(thisDir, '..', 'Model', 'results_handover_lstm', 'handover_lstm.mat'), ... % μοντέλο ML (LSTM)· χωρίς αρχείο = χωρίς ML
     'mlReportIntervalMs', 240, ...% ms, reportInterval (TS 38.331 ReportConfigNR)
     'wrapAround',    true, ...   % wrap-around του πλέγματος (TR 38.901)· απαραίτητο στη συνεχή εκτέλεση
@@ -239,6 +246,15 @@ simParameters.Mobility.Rlf = struct('QoutDb', opts.rlfQoutDb, 'QinDb', opts.rlfQ
     'T310Ms', opts.rlfT310Ms, 'N310', opts.rlfN310, 'N311', opts.rlfN311);
 % Αναφορά φόρτου (TS 38.423 §9.1.3.18): χαρακτηριστικά φόρτου της απόφασης ML.
 simParameters.Mobility.LoadReportPeriodMs = opts.loadReportPeriodMs;
+% MLB (TS 38.300 §15.5.1) και έλεγχος φόρτου στην προσθήκη SN (TS 37.340 §10.2).
+simParameters.Mobility.MlbMaxOffsetDb     = opts.mlbMaxOffsetDb;
+simParameters.Mobility.SnAddLoadThreshold = opts.snAddLoadThreshold;
+% Μοντέλο κίνησης: FTP model 3 (TR 36.872 Πίν. A.1-1) ή full buffer.
+if string(opts.trafficModel) == "FTP3" && ~(isfinite(opts.ftpLambdaPerS) && opts.ftpLambdaPerS > 0)
+    error('runSimulation:FtpLambda', 'FTP model 3 needs opts.ftpLambdaPerS > 0.');
+end
+simParameters.Traffic = struct('Model', string(opts.trafficModel), ...
+    'PacketBits', opts.ftpPacketMbytes * 8e6, 'LambdaPerS', opts.ftpLambdaPerS);
 % Απόφαση HO με ML (TS 38.300 §9.2.3.2.1, TR 37.817 §5.3)· θέλει αρχείο μοντέλου.
 mlGateInfo = struct();
 simParameters.Mobility.MlGate = [];
@@ -270,7 +286,21 @@ d2dMaxM = 5000;
 
 % Χρήστες ομοιόμορφα στις κυψέλες (TR 38.901 Πίν. 7.2-1) και σε όλη την κίνηση
 % >= 35 m από κάθε σταθμό (ελάχιστη απόσταση BS-UT του UMa, TR 38.901 Πίν. 7.2-1).
-ueSpeedMps = opts.ueSpeedKmh / 3.6;
+% Κατηγορία ταχύτητας ανά χρήστη, σταθερή σε όλη την εκτέλεση (M.2412-0 Πίν. 5: ίδια ταχύτητα
+% για όλους της ίδιας κατηγορίας). Ανάθεση με εναλλαγή δεικτών, ώστε το μερίδιο να είναι
+% ακριβές και να μη συγκεντρώνεται σε κάποια κελιά.
+if numel(opts.ueSpeedKmh) ~= numel(opts.ueSpeedShare) || numel(opts.ueSpeedKmh) > 2 || ...
+        abs(sum(opts.ueSpeedShare) - 1) > 1e-9
+    error('runSimulation:SpeedClasses', ...
+        'ueSpeedKmh and ueSpeedShare need 1 or 2 classes with shares summing to 1.');
+end
+ueClass = ones(opts.numUsers, 1);
+if numel(opts.ueSpeedKmh) == 2
+    uIdx = (1:opts.numUsers)';
+    ueClass(floor(uIdx*opts.ueSpeedShare(2)) > floor((uIdx-1)*opts.ueSpeedShare(2))) = 2;
+end
+ueSpeedKmhVec = reshape(opts.ueSpeedKmh(ueClass), [], 1);
+ueSpeedMps = ueSpeedKmhVec / 3.6;
 userRMinM  = 35;
 if ~opts.wrapAround
     error('runSimulation:WrapAroundRequired', ...
@@ -292,14 +322,16 @@ end
 % Φίλτρο L3 (TS 38.331 §5.5.3.2) προσαρμοσμένο στο βήμα· k = 0: χωρίς φίλτρο.
 cLight = physconst('LightSpeed');
 if opts.measAveraging
-    simParameters.Meas.NAvg = effectiveSamplesClarke( ...
-        ueSpeedMps*simParameters.CarrierFrequency/cLight, opts.dtSeconds);
-    satParameters.Meas.NAvg = effectiveSamplesClarke( ...
-        ueSpeedMps*satParameters.CarrierFrequency/cLight, opts.dtSeconds);
+    nAvgTerrCls = arrayfun(@(v) effectiveSamplesClarke( ...
+        v/3.6*simParameters.CarrierFrequency/cLight, opts.dtSeconds), opts.ueSpeedKmh);
+    nAvgSatCls  = arrayfun(@(v) effectiveSamplesClarke( ...
+        v/3.6*satParameters.CarrierFrequency/cLight, opts.dtSeconds), opts.ueSpeedKmh);
 else
-    simParameters.Meas.NAvg = 1;
-    satParameters.Meas.NAvg = 1;
+    nAvgTerrCls = ones(size(opts.ueSpeedKmh));
+    nAvgSatCls  = ones(size(opts.ueSpeedKmh));
 end
+simParameters.Meas.NAvg = reshape(nAvgTerrCls(ueClass), [], 1);   % ανά χρήστη
+satParameters.Meas.NAvg = reshape(nAvgSatCls(ueClass), [], 1);
 if opts.l3FilterK <= 0
     l3Alpha = 1;
 else
@@ -366,7 +398,7 @@ policyMetrics = {'MeanCapacity_Mbps','TotalRate_Mbps','FracServed', ...
                  'RlfRateTerr_perUserMin','RlfRateSat_perUserMin', ...
                  'HoFailRate_perUserMin','FracSatellite', ...
                  'FracMultiConn','SnAddRate_perUserMin','SnChangeRate_perUserMin', ...
-                 'ScgFailRate_perUserMin','SnReleaseRate_perUserMin'};
+                 'ScgFailRate_perUserMin','SnReleaseRate_perUserMin','RuTerr','RuSat'};
 if hasMlGate
     policyMetrics{end+1} = 'HoHeldRate_perUserMin';
 end
@@ -386,9 +418,12 @@ hoLogPolicies = policyNames;
 hoHistW = 2*round(1/opts.dtSeconds) + 1;
 
 fprintf('ISTN system-level simulation: 5G NR UMa (TN) + LEO-600 (NTN)\n');
-fprintf('  One continuous run: %.0f s (%.2f h), %d UEs | time step = %g s | UE speed = %g km/h (%.3f m/s)\n', ...
-    opts.simDurationS, opts.simDurationS/3600, numUsers, opts.dtSeconds, opts.ueSpeedKmh, ueSpeedMps);
-fprintf('  UE displacement per step = %.3f m (ITU-R M.2412-0 Annex 1 §5.3.2 limit: 1 m)\n', stepM);
+fprintf('  One continuous run: %.0f s (%.2f h), %d UEs | time step = %g s\n', ...
+    opts.simDurationS, opts.simDurationS/3600, numUsers, opts.dtSeconds);
+for c = 1:numel(opts.ueSpeedKmh)
+    fprintf('  UE class %d: %d UEs (%.0f%%) at %g km/h | displacement per step %.3f m (M.2412-0 Annex 1 §5.3.2 limit: 1 m)\n', ...
+        c, sum(ueClass == c), 100*mean(ueClass == c), opts.ueSpeedKmh(c), opts.ueSpeedKmh(c)/3.6*opts.dtSeconds);
+end
 fprintf('  TN: %d sites x %d sectors = %d cells (hexagonal layout, ISD %g m, wrap-around) | UEs >= %.0f m from every site\n', ...
     numBs, numSec, numCells, opts.bsIsdM, userRMinM);
 fprintf('  NTN: Walker-Delta %g°: %d/%d/%d at %.0f km | orbital period %.0f s | ground-track speed %.0f m/s | FRF = %d (%.0f MHz per beam)\n', ...
@@ -399,8 +434,9 @@ fprintf('  Lowest elevation of the highest satellite over the run (area centre, 
 fprintf('  Event A3: hysteresis = %.1f dB | time-to-trigger = %d ms (%d steps)\n', ...
     opts.hysteresisDb, opts.timeToTriggerMs, ...
     max(1, ceil(opts.timeToTriggerMs/(opts.dtSeconds*1000))));
-fprintf('  Measurement: mean of %d (TN) / %d (NTN) independent samples per step | L3 filter k = %d -> a = %.3f\n\n', ...
-    simParameters.Meas.NAvg, satParameters.Meas.NAvg, opts.l3FilterK, l3Alpha);
+fprintf('  Measurement: independent samples per step (TN / NTN) per UE class: %s | L3 filter k = %d -> a = %.3f\n\n', ...
+    strjoin(arrayfun(@(c) sprintf('%d / %d', nAvgTerrCls(c), nAvgSatCls(c)), 1:numel(nAvgTerrCls), ...
+    'UniformOutput', false), ', '), opts.l3FilterK, l3Alpha);
 
 mlGateSha256 = '';
 if hasMlGate
@@ -441,6 +477,7 @@ if isempty(resumeState)
     refSnapshot   = struct();
     refChunkTable = table();
     refBestElev   = -Inf;
+    pktThr = zeros(0,1); pktDelay = zeros(0,1);
 else
     R0 = resumeState;
     rng(R0.rngState);
@@ -453,6 +490,7 @@ else
     lastRowStep = R0.lastRowStep;   checksRun = R0.checksRun;
     gateChecksRun = R0.gateChecksRun; refSnapshot = R0.refSnapshot;
     refChunkTable = R0.refChunkTable; refBestElev = R0.refBestElev;
+    pktThr = R0.pktThr;             pktDelay = R0.pktDelay;
     clear R0 resumeState;
 end
 
@@ -512,6 +550,13 @@ while s <= numSteps
                 decisionState, hoHist, hoHistW, s, opts.dtSeconds, numUsers);
             gateChecksRun = gateChecksRun + nGate;
             [EV, openEv] = addHandoverEvents(EV, openEv, evNum, evStr, evSeq, s);
+        end
+
+        % --- FTP 3: πακέτα που ολοκληρώθηκαν (ρυθμός και καθυστέρηση) ---
+        dp = decisionState.(policyNames{1}).DonePkt;
+        if ~isempty(dp)
+            pktThr   = [pktThr; dp(:,2)];   %#ok<AGROW>
+            pktDelay = [pktDelay; dp(:,3)]; %#ok<AGROW>
         end
 
         % --- Δείκτες του βήματος ---
@@ -636,6 +681,7 @@ while s <= numSteps
         'totalRows', totalRows, 'lastRowStep', lastRowStep, 'checksRun', checksRun, ...
         'gateChecksRun', gateChecksRun, 'refSnapshot', refSnapshot, ...
         'refChunkTable', refChunkTable, 'refBestElev', refBestElev, ...
+        'pktThr', pktThr, 'pktDelay', pktDelay, ...
         'opts', opts, 'mlGateSha256', mlGateSha256);
     save(checkpointPath, 'ckpt', '-v7.3');
     clear ckpt;
@@ -678,6 +724,16 @@ for pI = 1:numPolicy
         polMean(pI,2), 100*polMean(pI,3), 100*polMean(pI,5), 100*polMean(pI,iSatFrac), ...
         polMean(pI,iHo), 100*polMean(pI,iPpFrac), polMean(pI,iRlf), 100*polMean(pI,iHofFrac));
 end
+iRuT = find(strcmp(policyMetrics, 'RuTerr'), 1);
+iRuS = find(strcmp(policyMetrics, 'RuSat'), 1);
+fprintf('    Resource utilization: TN cells %.1f%% | satellites with UEs %.1f%%\n', ...
+    100*polMean(1,iRuT), 100*polMean(1,iRuS));
+if string(opts.trafficModel) == "FTP3"
+    pktPct = prctile(pktThr, [5 50 95]);
+    fprintf(['    FTP model 3 (%.1f Mbytes, lambda = %.3g /s per UE): %d packets | ' ...
+             'UE throughput 5%%/50%%/95%% = %.2f / %.2f / %.2f Mbps | mean delay %.2f s\n'], ...
+        opts.ftpPacketMbytes, opts.ftpLambdaPerS, numel(pktThr), pktPct, mean(pktDelay));
+end
 fprintf('\n');
 if hasMlGate
     fprintf('  ML handover gate: features identical to the logged ones in %d handover decisions\n', ...
@@ -692,6 +748,15 @@ summary.numUsers        = numUsers;
 summary.numRows         = totalRows;
 summary.checksRun       = checksRun;
 summary.minMaxSatElevation_deg = minMaxElevDeg;
+summary.ruTerr = polMean(1, find(strcmp(policyMetrics, 'RuTerr'), 1));
+summary.ruSat  = polMean(1, find(strcmp(policyMetrics, 'RuSat'), 1));
+summary.numPackets = numel(pktThr);
+if ~isempty(pktThr)
+    summary.ueThroughputP5_Mbps  = prctile(pktThr, 5);
+    summary.ueThroughputP50_Mbps = prctile(pktThr, 50);
+    summary.ueThroughputP95_Mbps = prctile(pktThr, 95);
+    summary.meanPacketDelay_s    = mean(pktDelay);
+end
 kpiMean = acc.kpiSum ./ max(acc.kpiCnt, 1);
 for k = 1:numKpi
     summary.(kpiNames{k}) = kpiMean(k);
@@ -768,21 +833,25 @@ runParams.handoverEvents       = EV.n;
 runParams.handoverEventsSha256 = fileSha256(opts.handoverEventsPath);
 runParams.datasetStride    = opts.datasetStride;
 runParams.datasetSampling_s = opts.datasetStride*opts.dtSeconds;
-runParams.durationRule     = 'one continuous run of simDurationS with numUsers UEs; results = mean over the run (Aggarwal et al., ICSigSys 2026)';
+runParams.durationRule     = 'one continuous run of simDurationS with numUsers UEs; results = mean over the run';
 runParams.hysteresis_dB    = opts.hysteresisDb;
 runParams.timeToTrigger_ms = opts.timeToTriggerMs;
 runParams.pingPongMts_s    = opts.pingPongMtsS;
 runParams.pingPongMaxStay_s = max(1, ceil(opts.pingPongMtsS/opts.dtSeconds - 1e-9) - 1)*opts.dtSeconds;
 runParams.softLosState = opts.softLosState;
 runParams.loadReportPeriod_ms = opts.loadReportPeriodMs;
+runParams.trafficModel        = string(opts.trafficModel);
+runParams.ftpPacketMbytes     = opts.ftpPacketMbytes;
+runParams.ftpLambdaPerS       = opts.ftpLambdaPerS;
 runParams.rlf = struct('Qout_dB', opts.rlfQoutDb, 'Qin_dB', opts.rlfQinDb, ...
     'T310_ms', opts.rlfT310Ms, 'N310', opts.rlfN310, 'N311', opts.rlfN311, ...
     'T310_steps', max(1, ceil(opts.rlfT310Ms/(opts.dtSeconds*1000))), ...
     'source', 'TR 36.839 V11.1.0 Table 5.2.1.3.1; procedure TS 38.331 §5.3.10');
 runParams.timeToTrigger_steps = max(1, ceil(opts.timeToTriggerMs/(opts.dtSeconds*1000)));
 runParams.measAveraging    = opts.measAveraging;
-runParams.measNAvgTerrestrial = simParameters.Meas.NAvg;
-runParams.measNAvgSatellite   = satParameters.Meas.NAvg;
+runParams.measNAvgTerrestrial = nAvgTerrCls;   % ανά κατηγορία ταχύτητας
+runParams.measNAvgSatellite   = nAvgSatCls;
+runParams.ueSpeedShare        = opts.ueSpeedShare;
 runParams.l3FilterK        = opts.l3FilterK;
 runParams.l3FilterAlphaAtX = ternary(opts.l3FilterK > 0, 2^(-opts.l3FilterK/4), 0);
 runParams.l3FilterAlphaAtDt = l3Alpha;
@@ -829,7 +898,7 @@ runParams.terrestrial.Power = simParameters.Power;
 runParams.satellite        = satParameters;
 runParams.sources          = struct( ...
     'timeStep',   'L1->L3 measurement period 200 ms (TR 36.839 Table 5.3.2.1, TS 38.133 Table 9.2.5.2-1)', ...
-    'duration',   'one continuous run of 100 000 s with 50 UEs (Aggarwal et al., ICSigSys 2026)', ...
+    'duration',   'one continuous run of one orbital period (5801 s, 600 km) with 10 UEs per cell (ITU-R M.2412-0 §8.4 Table 5)', ...
     'ueMobility', 'ITU-R M.2412-0 §8.4 Table 5 b)/c) (3 km/h, uniformly random direction)', ...
     'validity',   'TR 38.901 §7.4.1 Table 7.4.1-1 (10 m - 5 km, h_UT 1.5-22.5 m)', ...
     'hysteresis', 'TS 38.331 §5.5.4.4 (Event A3) + §6.3.2 (Hysteresis, TimeToTrigger)', ...
@@ -1021,12 +1090,13 @@ end
 
 function tf = checkpointMatches(a, b)
 % Ίδιες οι παράμετροι που καθορίζουν τα αποτελέσματα (όχι π.χ. το label).
-keys = {'dtSeconds','ueSpeedKmh','simDurationS','numUsers','walkerT','walkerP','walkerF', ...
+keys = {'dtSeconds','ueSpeedKmh','ueSpeedShare','simDurationS','numUsers','walkerT','walkerP','walkerF', ...
         'chunkS','datasetStride','rngSeed','datasetPath', ...
         'hysteresisDb','timeToTriggerMs','l3FilterK','measPeriodMs','measAveraging', ...
         'pingPongMtsS','bsRings','bsIsdM','satFreqReuse', ...
         'handoverEventsPath','wrapAround','bsSectors', ...
         'rlfQoutDb','rlfQinDb','rlfT310Ms','rlfN310','rlfN311','softLosState','loadReportPeriodMs', ...
+        'mlbMaxOffsetDb','snAddLoadThreshold','trafficModel','ftpPacketMbytes','ftpLambdaPerS', ...
         'mlGatePath','mlReportIntervalMs'};
 tf = true;
 for k = 1:numel(keys)
@@ -1280,11 +1350,11 @@ end
 end
 
 function [xy, az] = moveUsers(xy, az, stepM, L, siteImgXY, dMinM)
-% Ευθεία κίνηση (M.2412-0 §8.4)· νέα τυχαία κατεύθυνση αν το επόμενο βήμα
+% stepM: μετακίνηση ανά βήμα ανά χρήστη (m). Ευθεία κίνηση (M.2412-0 §8.4)· νέα τυχαία κατεύθυνση αν το επόμενο βήμα
 % φέρνει τον χρήστη πιο κοντά από dMinM σε σταθμό (TR 38.901 Πίν. 7.2-1).
 for u = 1:size(xy,1)
     while true
-        p = wrapToCell(xy(u,:) + stepM*[sind(az(u)) cosd(az(u))], L);
+        p = wrapToCell(xy(u,:) + stepM(u)*[sind(az(u)) cosd(az(u))], L);
         if min(hypot(siteImgXY(:,1) - p(1), siteImgXY(:,2) - p(2))) >= dMinM
             xy(u,:) = p;
             break;

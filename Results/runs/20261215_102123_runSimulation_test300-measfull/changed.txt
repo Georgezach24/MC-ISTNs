@@ -1,0 +1,13 @@
+Compared with 20261214_201829_runSimulation_full-5801s-570ue-ftp3
+
+  ~ checksRun : 29005  ->  1500
+  ~ datasetBytes : 2.2553282e+08  ->  11612771
+  ~ datasetPath : /home/georgez/Desktop/Thesis/runs/2026-12-14_full_5801s_ftp3/Dataset/dataset.csv  ->  /home/georgez/Desktop/Thesis/runs/2026-12-15_test300_measfull/Dataset/dataset.csv
+  ~ datasetSha256 : 05db6960f1febe7976cda1fc51b877a828a970a96a547d11c64de0295f6290d6  ->  95cab287b98c0273e1e28d18a2caff840130bd25802c6d2b7c531ca3fde8fb3c
+  ~ handoverEvents : 118303  ->  4186
+  ~ handoverEventsPath : /home/georgez/Desktop/Thesis/runs/2026-12-14_full_5801s_ftp3/Dataset/handover_events.mat  ->  /home/georgez/Desktop/Thesis/runs/2026-12-15_test300_measfull/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : 2f861522b4e5687dd383a030ac6324138b58d9be38799eb02e2597736586bf88  ->  052f9b1cabd39b0ab4926494b19dc73c03d3cac1be5427b9f02f7d1b3189b23c
+  ~ numRows : 661770  ->  34200
+  ~ numSteps : 29005  ->  1500
+  ~ simulatedTime_s : 5801  ->  300
+  ~ walker.minMaxElevation_deg : 20.8011  ->  28.337973

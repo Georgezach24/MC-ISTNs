@@ -66,6 +66,17 @@ minUsableSinrDb = 10*log10(2^minSpectralEfficiency - 1); % ≈ -7.53 dB
 % 5ο εκατοστημόριο SE χρήστη (ITU-R M.2410 / TR 37.910 Πίν. 5.4.1.1.1-1).
 targetNormalizedSe = 0.3;   % bit/s/Hz
 
+%% ------------------ Μοντέλο κίνησης ------------------
+% FTP model 3 (TR 36.872 Πίν. A.1-1· TR 38.802 Πίν. A.2.1-1· TR 38.821 Πίν. 6.1.1.1-7):
+% πακέτα 0.5 Mbytes (= 4 Mbit, TR 36.814 A.2.1.3.1), αφίξεις Poisson ρυθμού λ
+% ανά χρήστη· ο χρόνος μετάδοσης μετράει από την άφιξη στην ουρά.
+% Χωρίς simParameters.Traffic: full buffer.
+traffic = struct('Model', "FullBuffer", 'PacketBits', 4e6, 'LambdaPerS', 0);
+if isfield(simParameters, 'Traffic') && ~isempty(simParameters.Traffic)
+    traffic = simParameters.Traffic;
+end
+isFtp = string(traffic.Model) == "FTP3";
+
 %% ------------------ Ισχύς ανά αλυσίδα πομποδέκτη ------------------
 % EARTH (Auer et al. 2011, εξ. 1, Πίν. 2): P_out ανά αλυσίδα, P_max = 20 W.
 pOutTotalW    = 10^((simParameters.TxPower - 30)/10);
@@ -114,6 +125,20 @@ mob = struct('MinUsableDb', minUsableSinrDb, 'HysDb', hysDb, 'NTtt', nTtt, ...
     'QoutDb', rlfP.QoutDb, 'QinDb', rlfP.QinDb, 'N310', rlfP.N310, 'N311', rlfP.N311, ...
     'NT310', max(1, ceil(rlfP.T310Ms / (dtSecHys*1000))), 'NReport', 0);
 
+%% ------------------ Εξισορρόπηση φόρτου ------------------
+% MLB (TS 38.300 §15.5.1): offset στο A3 του MN ανάλογο της διαφοράς φόρτου
+% (Nasri & Altman, arXiv:1307.1212), στρογγυλεμένο στο Q-OffsetRange (TS 38.331).
+% Προσθήκη/αλλαγή SN (TS 37.340 §10.2): ο SN δέχεται αν φόρτος <= κατώφλι
+% (Majamaa et al., WiMob 2022). Φόρτος: η τελευταία αναφορά (TS 38.423 §9.1.3.18).
+mlbMaxOffsetDb = 6;
+snAddLoadThr   = 0.9;
+if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'MlbMaxOffsetDb')
+    mlbMaxOffsetDb = simParameters.Mobility.MlbMaxOffsetDb;
+end
+if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'SnAddLoadThreshold')
+    snAddLoadThr = simParameters.Mobility.SnAddLoadThreshold;
+end
+
 %% ------------------ Απόφαση handover με ML ------------------
 % Μετά την αναφορά A3 (TS 38.300 §9.2.3.2.1· TR 37.817 §5.3): αν P(ping-pong)
 % > κατώφλι, αναμονή για την επόμενη αναφορά (reportInterval).
@@ -135,6 +160,9 @@ end
 %   Meas.NAvg: δείγματα ανά βήμα· Meas.L3Alpha: συντελεστής (1 = χωρίς φίλτρο)
 measNAvgTerr = max(1, round(measParam(simParameters, 'NAvg',    1)));
 measNAvgSat  = max(1, round(measParam(satParameters, 'NAvg',    1)));
+% Ανά χρήστη (κατηγορίες ταχύτητας)· βαθμωτό = ίδιο για όλους.
+if isscalar(measNAvgTerr), measNAvgTerr = repmat(measNAvgTerr, numUsers, 1); end
+if isscalar(measNAvgSat),  measNAvgSat  = repmat(measNAvgSat,  numUsers, 1); end
 l3Alpha      = min(max(measParam(simParameters, 'L3Alpha', 1), 0), 1);
 
 %% ------------------ Αποθήκευση αποτελεσμάτων ------------------
@@ -155,7 +183,13 @@ nGateFeat           = numel(handoverFeatures()) + 4*(2*round(1/dtSecHys) + 1);
 %   Cause                πώς άλλαξε ο κόμβος ("HO", "RLF", "HOF", "")
 %   Attempt              στόχος της εντολής HO του βήματος
 %   Oos/Is/T310          μετρητές N310/N311 και βήματα του T310 (-1 = σταματημένος)
-%   LoadNode/LoadRho     εικονικός φόρτος ανά κόμβο (αναφορά φόρτου, TS 38.423 §9.1.3.18)
+%   LoadNode/LoadRho     φόρτος ανά κόμβο (αναφορά φόρτου, TS 38.423 §9.1.3.18):
+%                        FTP 3: χρήση PRB στο [0,1]· full buffer: εικονικός φόρτος
+%   Queue                FTP 3: ουρά πακέτων ανά χρήστη [χρόνος άφιξης (s), bits που μένουν]
+%   TimeS                χρόνος του βήματος (s)
+%   PrbSum/PrbCnt        άθροισμα χρήσης PRB ανά κόμβο από την τελευταία αναφορά
+%   NodeUse              χρήση PRB ανά κόμβο στο βήμα ([κελιά; δορυφόροι])
+%   DonePkt              πακέτα που ολοκληρώθηκαν στο βήμα [χρήστης, ρυθμός (Mbps), καθυστέρηση (s)]
 %   GateFeat             ό,τι είδε το μοντέλο (ML· NaN = δεν ρωτήθηκε)
 %   Sn*                  ίδια κατάσταση για τον SN (PSCell)
 newDecision = struct();
@@ -168,11 +202,23 @@ newDecision.(polName) = struct('Node', strings(numUsers,1), ...
     'SnNode', strings(numUsers,1), 'SnPending', strings(numUsers,1), ...
     'SnCount', zeros(numUsers,1), 'SnWait', zeros(numUsers,1), ...
     'SnOos', zeros(numUsers,1), 'SnIs', zeros(numUsers,1), 'SnT310', -ones(numUsers,1), ...
-    'SnCause', strings(numUsers,1));
+    'SnCause', strings(numUsers,1), ...
+    'Queue', {repmat({zeros(0,2)}, numUsers, 1)}, 'TimeS', 0, ...
+    'PrbSum', zeros(0,1), 'PrbCnt', 0, 'DonePkt', zeros(0,3), 'NodeUse', zeros(0,1));
 if hasMl
     newDecision.(polName).GateFeat = nan(numUsers, nGateFeat);
 end
 hasPrevDecision = ~isempty(prevDecision);
+
+% Βάρος παρεμβολής κάθε κόμβου ([κελιά; δορυφόροι]): η πιθανότητα να
+% χρησιμοποιεί το ίδιο PRB = ο φόρτος του (Nasri & Altman, εξ. 1)· εδώ η χρήση
+% PRB του προηγούμενου βήματος. Full buffer (ή πρώτο βήμα): 1, πλήρης ισχύς.
+interfW = ones(numBs + numSats, 1);
+if isFtp && hasPrevDecision && numel(prevDecision.(polName).NodeUse) == numBs + numSats
+    interfW = prevDecision.(polName).NodeUse;
+end
+interfWBs  = interfW(1:numBs)';
+interfWSat = interfW(numBs+1:end)';
 
 % Μετρητές: HO, ping-pong, RLF, HOF, αναμονές ML (TR 36.839), διαδικασίες SN (TS 37.340).
 hoCount = struct();
@@ -393,8 +439,8 @@ for u = 1:numUsers
             end
             sfLosMat(u,b) = sfL; sfNlosMat(u,b) = sfN;
             sfMat(u,b) = isLos*sfL + (~isLos)*sfN;   % διαγνωστικό
-            plL = plLosMat(u,b)  + sfL - smallScaleFadingDb(true,  terrKdBLos, measNAvgTerr);
-            plN = plNlosMat(u,b) + sfN - smallScaleFadingDb(false, terrKdBLos, measNAvgTerr);
+            plL = plLosMat(u,b)  + sfL - smallScaleFadingDb(true,  terrKdBLos, measNAvgTerr(u));
+            plN = plNlosMat(u,b) + sfN - smallScaleFadingDb(false, terrKdBLos, measNAvgTerr(u));
             pathLossMat(u,b) = -10*log10(losSoft*10^(-plL/10) + (1 - losSoft)*10^(-plN/10));
             continue;
         end
@@ -419,7 +465,7 @@ for u = 1:numUsers
         pathLoss = pathLoss + sfSample;
 
         % Γρήγορες διαλείψεις Rician/Rayleigh, μέσος όρος NAvg δειγμάτων.
-        pathLoss = pathLoss - smallScaleFadingDb(isLos, terrKdBLos, measNAvgTerr);
+        pathLoss = pathLoss - smallScaleFadingDb(isLos, terrKdBLos, measNAvgTerr(u));
         pathLossMat(u,b) = pathLoss;
     end
 
@@ -440,20 +486,26 @@ for u = 1:numUsers
     snrDbMat(u,:) = rxDbW - noisePowerBS_dBW;   % χωρίς παρεμβολή
 
     %% ===== SINR ανά επίγειο υποψήφιο =====
-    % SINR = C/(I+N), reuse 1, full buffer (TR 38.821· M.2412-0 §8.4).
+    % SINR = C/(I+N), reuse 1 (TR 38.821· M.2412-0 §8.4)· κάθε παρεμβάλλον
+    % κελί με βάρος τον φόρτο του (Nasri & Altman, εξ. 1).
     noiseLinW   = 10^(noisePowerBS_dBW/10);
     rxPowLinW   = 10.^(rxDbW/10);
     rxPowLinW(~isfinite(rxPowLinW)) = 0;
-    totalRxLinW = sum(rxPowLinW);
+    intLinW     = rxPowLinW .* interfWBs;
+    totalIntLinW = sum(intLinW);
 
     vb = isfinite(cellPathLossMat(u,:));
-    sinrRow = 10*log10(rxPowLinW(vb) ./ (noiseLinW + (totalRxLinW - rxPowLinW(vb))));
+    sinrRow = 10*log10(rxPowLinW(vb) ./ (noiseLinW + (totalIntLinW - intLinW(vb))));
     sinrDbMat(u,vb) = sinrRow;
+    % Μέτρηση κινητικότητας (SS-SINR στα SSS, TS 38.215 §5.1.5): το SSB είναι το
+    % μόνο σήμα που εκπέμπεται πάντα (Trabelsi et al. §4.1), άρα παρεμβολή από
+    % όλα τα κελιά, φόρτος 100% (TR 36.839 §5.2.4 Σημ. 1, Πίν. 5.3.2.1).
+    measRow = 10*log10(rxPowLinW(vb) ./ (noiseLinW + (sum(rxPowLinW) - rxPowLinW(vb))));
     % Φίλτρο L3.
     fPrev = prevFiltBs(u,vb);
-    fNew  = sinrRow;
+    fNew  = measRow;
     hasF  = isfinite(fPrev);
-    fNew(hasF) = (1 - l3Alpha)*fPrev(hasF) + l3Alpha*sinrRow(hasF);
+    fNew(hasF) = (1 - l3Alpha)*fPrev(hasF) + l3Alpha*measRow(hasF);
     filtSinrBsMat(u,vb) = fNew;
 
     % Καλύτερο κελί: ο πρώτος με το μέγιστο SINR.
@@ -522,7 +574,7 @@ for u = 1:numUsers
             [b0, mNak, omega] = shadowedRicianElevParams(elevClamped);
         end
         uShadow = 0.5*erfc(-satShadowLatentMat(u,k)/sqrt(2));   % γκαουσιανή -> ομοιόμορφη
-        satPlRow(k) = satPathLoss - shadowedRicianFadingDb(b0, mNak, omega, measNAvgSat, uShadow);
+        satPlRow(k) = satPathLoss - shadowedRicianFadingDb(b0, mNak, omega, measNAvgSat(u), uShadow);
     end
 
     % Παρεμβολή μόνο από ορατές δέσμες της ίδιας ζώνης (TR 38.821 §6.1.1.1).
@@ -533,8 +585,11 @@ for u = 1:numUsers
         end
         coChannel = (satSubBand == satSubBand(k))';
         coChannel(k) = false;
-        satSinrDbMat(u,k) = 10*log10(satRxLinW(k) / (noiseSatLinW + sum(satRxLinW(coChannel))));
-        filtSinrSatMat(u,k) = l3Filter(satSinrDbMat(u,k), prevFiltSat(u,k), l3Alpha);
+        satSinrDbMat(u,k) = 10*log10(satRxLinW(k) / (noiseSatLinW + ...
+            sum(satRxLinW(coChannel) .* interfWSat(coChannel))));   % βάρος: φόρτος (Nasri & Altman, εξ. 1)
+        % Μέτρηση κινητικότητας: SSB όλων των δεσμών, φόρτος 100% (όπως στα κελιά).
+        satMeasDb = 10*log10(satRxLinW(k) / (noiseSatLinW + sum(satRxLinW(coChannel))));
+        filtSinrSatMat(u,k) = l3Filter(satMeasDb, prevFiltSat(u,k), l3Alpha);
     end
 
     % Καλύτερος δορυφόρος: ο ορατός με το μέγιστο SINR, αλλιώς με τη μέγιστη ανύψωση.
@@ -613,6 +668,24 @@ for u = 1:numUsers
             'Wait', pd.Wait(u), 'Oos', pd.Oos(u), 'Is', pd.Is(u), 'T310', pd.T310(u));
     end
 
+    % Φόρτος κάθε υποψηφίου από την τελευταία αναφορά (0 αν δεν αναφέρθηκε).
+    candRho = zeros(nCand,1);
+    if hasPrevDecision
+        [tfL, locL] = ismember(candNode, pd.LoadNode);
+        candRho(tfL) = pd.LoadRho(locL(tfL));
+    end
+    % MLB: offset κάθε υποψηφίου ως προς τον MN (0 για τον ίδιο τον MN).
+    % Φόρτος χ = PRB σε χρήση / συνολικά PRB, στο [0,1] (Nasri & Altman §2.1·
+    % PRB usage 0..100, TS 38.423 §9.2.2.50, TS 38.314 §4.2.1.6): τα PRB
+    % που χρειάζονται για τον στόχο, έως το σύνολο, άρα min(ρ, 1).
+    candOffsetDb = zeros(nCand,1);
+    if hasPrevDecision && pN ~= "" && pN ~= "None"
+        chiServ = min(sum(pd.LoadRho(pd.LoadNode == pN)), 1);
+        x = chiServ - min(candRho, 1);
+        candOffsetDb = quantizeQOffsetDb(mlbMaxOffsetDb * x);
+        candOffsetDb(candNode == pN) = 0;
+    end
+
     % Με ML: δεδομένα για τα χαρακτηριστικά της απόφασης (mlGateDecision).
     gateCtx = [];
     if hasMl && hasPrevDecision
@@ -626,7 +699,7 @@ for u = 1:numUsers
     end
 
     [ci, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, ...
-        st, mob, gateCtx);
+        st, mob, gateCtx, candOffsetDb);
 
     % ci = 0: εκτός κάλυψης ή εξυπηρετών χωρίς SINR (T310).
     selNode = st.Node;
@@ -741,6 +814,8 @@ for u = 1:numUsers
         else
             snMask = isSat;
         end
+        % Έλεγχος φόρτου: νέος SN μόνο με φόρτο <= κατώφλι (ο τρέχων SN μένει).
+        snMask = snMask & (candRho <= snAddLoadThr | candNode == stS.Node);
         % Προσθήκη (§10.2): ο καλύτερος χρησιμοποιήσιμος (>= MCS 0)· αλλαγή (§10.5):
         % A3 με τις ίδιες τιμές (SpCell = PCell ή PSCell, TS 38.331 §5.5.4.4)·
         % αποτυχία SCG: RLF του PSCell (TS 38.331 §5.3.10).
@@ -776,11 +851,69 @@ alloc = struct('BW_bs', BW_bs, 'pOutPerChainW', pOutPerChainW, ...
                'targetNormalizedSe', targetNormalizedSe, 'numBs', numBs, ...
                'maxSe', 5.5547, 'minUsableDb', minUsableSinrDb);
 
+% FTP 3: αφίξεις του βήματος (στην αρχή του) στην ουρά κάθε χρήστη.
+if hasPrevDecision
+    tNow = prevDecision.(polName).TimeS + dtSecHys;
+else
+    tNow = 0;
+end
+newDecision.(polName).TimeS = tNow;
+queue = newDecision.(polName).Queue;
+if isFtp
+    if hasPrevDecision
+        queue = prevDecision.(polName).Queue;
+    end
+    nArr = poissonRand(traffic.LambdaPerS * dtSecHys, numUsers);
+    for u = find(nArr > 0)'
+        queue{u} = [queue{u}; repmat([tNow, traffic.PacketBits], nArr(u), 1)];
+    end
+    bufBits = cellfun(@(q) sum(q(:,2)), queue);
+else
+    bufBits = inf(numUsers,1);   % full buffer
+end
+
 % Ρυθμός ανά χρήστη = MN + SN (split bearer, TS 37.340 §4.2.2).
 [capacityMbpsVec, throughputMbpsVec, serviceStateVec, nodePowerWattsVec, ...
- energyPerBitUJVec, networkEnergy] = allocateAndTally(bestNodeVec, ...
+ energyPerBitUJVec, networkEnergy, deliveredBits, useNode, useVal] = allocateAndTally(bestNodeVec, ...
     bestNodeTypeVec, bestSinrDbVec, simParameters, satParameters, alloc, ...
-    polSnNodeVec, polSnTypeVec, polSnSinrVec);
+    polSnNodeVec, polSnTypeVec, polSnSinrVec, bufBits, dtSecHys);
+
+% FTP 3: τα παραδοθέντα bits αδειάζουν την ουρά με σειρά άφιξης (FIFO).
+% Ρυθμός πακέτου = μέγεθος / (ολοκλήρωση - άφιξη) (TR 36.872 Πίν. A.1-1).
+donePkt = zeros(0,3);
+if isFtp
+    for u = find(deliveredBits > 0)'
+        q = queue{u};
+        rBps = capacityMbpsVec(u) * 1e6;
+        left = deliveredBits(u);
+        tDone = tNow;
+        k = 0;
+        while k < size(q,1) && left > 0
+            need = q(k+1,2);
+            if need <= left * (1 + 1e-9) + 1e-6
+                left  = left - need;
+                tDone = tDone + need / rBps;
+                k = k + 1;
+                delayS = tDone - q(k,1);
+                donePkt(end+1,:) = [u, traffic.PacketBits / delayS * 1e-6, delayS]; %#ok<AGROW>
+            else
+                q(k+1,2) = need - left;
+                left = 0;
+            end
+        end
+        q(1:k,:) = [];
+        queue{u} = q;
+    end
+end
+newDecision.(polName).Queue   = queue;
+newDecision.(polName).DonePkt = donePkt;
+
+% Χρήση PRB ανά κόμβο στο βήμα (TS 38.314 §4.2.1.6: PRB σε χρήση / διαθέσιμα).
+allNodeNames = [cellNames; satNames];
+nodeUseAll = zeros(numel(allNodeNames), 1);
+[tfU, locU] = ismember(useNode, allNodeNames);
+nodeUseAll(locU(tfU)) = useVal(tfU);
+newDecision.(polName).NodeUse = nodeUseAll;
 
 %% ------------------ KPIs του βήματος ------------------
 spectrumTerrMHz = BW_bs/1e6;
@@ -789,6 +922,14 @@ spectrumSatMHz = numel(unique(satSubBand(satVisible))) * satParameters.Bandwidth
 policyKpis = struct();
 policyKpis.(polName) = policySummary(capacityMbpsVec, throughputMbpsVec, networkEnergy, numUsers, ...
     spectrumTerrMHz + spectrumSatMHz, hoCount.(polName), dtSecHys);
+% Χρήση πόρων (TR 36.814 A.2.1.3.1): μέση στα κελιά· στους δορυφόρους με χρήστες.
+policyKpis.(polName).RuTerr = mean(nodeUseAll(1:numBs));
+satWithUe = ismember(satNames, [bestNodeVec; polSnNodeVec]);
+if any(satWithUe)
+    policyKpis.(polName).RuSat = mean(nodeUseAll(numBs + find(satWithUe)));
+else
+    policyKpis.(polName).RuSat = NaN;
+end
 
 % Περιοδική αναφορά φόρτου (TS 38.423 §9.1.3.18).
 if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'LoadReportPeriodMs')
@@ -796,18 +937,34 @@ if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'LoadRe
 else
     nLoadRep = 1;
 end
+% Χρήση PRB: άθροισμα από την τελευταία αναφορά (μέση τιμή στην αναφορά).
+prbSum = nodeUseAll;
+prbCnt = 1;
+if hasPrevDecision && numel(prevDecision.(polName).PrbSum) == numel(nodeUseAll)
+    prbSum = prevDecision.(polName).PrbSum + nodeUseAll;
+    prbCnt = prevDecision.(polName).PrbCnt + 1;
+end
 if hasPrevDecision && isfield(prevDecision.(polName), 'LoadAge') && ...
         prevDecision.(polName).LoadAge + 1 < nLoadRep
     newDecision.(polName).LoadNode = prevDecision.(polName).LoadNode;
     newDecision.(polName).LoadRho  = prevDecision.(polName).LoadRho;
     newDecision.(polName).LoadAge  = prevDecision.(polName).LoadAge + 1;
+elseif isFtp
+    % Μέση χρήση PRB από την προηγούμενη αναφορά ως και αυτό το βήμα.
+    newDecision.(polName).LoadNode = allNodeNames;
+    newDecision.(polName).LoadRho  = prbSum / prbCnt;
+    newDecision.(polName).LoadAge  = 0;
+    prbSum = zeros(size(prbSum)); prbCnt = 0;
 else
-    [ldNode, ldRho] = virtualLoad(polNodeVec, polSinrVec, ...
+    % Ζεύξεις MN και SN: και οι δύο καταναλώνουν πόρους του κόμβου.
+    [ldNode, ldRho] = virtualLoad([polNodeVec; polSnNodeVec], [polSinrVec; polSnSinrVec], ...
         targetNormalizedSe, alloc.maxSe, minUsableSinrDb);
     newDecision.(polName).LoadNode = ldNode;
     newDecision.(polName).LoadRho  = ldRho;
     newDecision.(polName).LoadAge  = 0;
 end
+newDecision.(polName).PrbSum = prbSum;
+newDecision.(polName).PrbCnt = prbCnt;
 
 %% ------------------ Κατάσταση καναλιού για το επόμενο βήμα ------------------
 newChannelState.UserGeo         = user_geo;
@@ -836,10 +993,14 @@ newChannelState.BsDist_m        = cellRange3DMat;
 
 end
 
-function [chosenIdx, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, st, P, gateCtx)
+function [chosenIdx, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, st, P, gateCtx, candOffsetDb)
 % Ένα βήμα κινητικότητας (χρήστης, MN ή SN): RLF (TS 38.331 §5.3.10), A3
 % (§5.5.4.4), αποτυχία HO (TR 36.839 Ορ. 3), επανεγκατάσταση (§5.3.7), ML.
 % candSinr: πραγματικό SINR· candSinrMeas: φιλτραρισμένο (A3).
+% candOffsetDb: Ocn κάθε υποψηφίου (MLB)· χωρίς όρισμα 0.
+if nargin < 8 || isempty(candOffsetDb)
+    candOffsetDb = zeros(size(candSinrMeas));
+end
 ev = struct('Cause', "", 'Rlf', false, 'HoFail', false, 'Held', false, 'GateFeat', [], ...
     'Target', "");
 valid = keepMask & isfinite(candSinrMeas);
@@ -888,7 +1049,7 @@ end
 
 % ---- A3 ----
 chosenIdx = iPrev;
-masked = candSinrMeas;
+masked = candSinrMeas + candOffsetDb;   % Mn + Ocn (TS 38.331 §5.5.4.4)
 masked(~valid) = -Inf;
 if iPrev > 0
     masked(iPrev) = candSinrMeas(iPrev);
@@ -1044,18 +1205,27 @@ end
 end
 
 function [capacityMbpsVec, throughputMbpsVec, serviceStateVec, ...
-          nodePowerWattsVec, energyPerBitUJVec, networkEnergy] = ...
+          nodePowerWattsVec, energyPerBitUJVec, networkEnergy, deliveredBits, ...
+          useNode, useVal] = ...
           allocateAndTally(nodeVec, typeVec, sinrDbVec, simParameters, satParameters, alloc, ...
-          snNodeVec, snTypeVec, snSinrDbVec)
+          snNodeVec, snTypeVec, snSinrDbVec, bufBits, dtS)
 % Εύρος, χωρητικότητα, ισχύς και ενέργεια/bit για δεδομένη ανάθεση.
 % Με SN (MR-DC, split bearer, TS 37.340 §4.2.2): ο ρυθμός του χρήστη είναι το
 % άθροισμα των ζεύξεων MN και SN· κάθε ζεύξη παίρνει ίσο μερίδιο του κόμβου της.
+% bufBits: bits στην ουρά κάθε χρήστη (Inf = full buffer). Το εύρος μοιράζεται
+% στους χρήστες με δεδομένα· ο χρήστης χωρίς δεδομένα έχει χωρητικότητα όσο θα
+% έπαιρνε αν ερχόταν πακέτο. deliveredBits: bits του βήματος (dtS)·
+% useNode/useVal: χρήση PRB ανά κόμβο στο βήμα (TS 38.314 §4.2.1.6).
 numUsers = numel(nodeVec);
 numBs    = alloc.numBs;
 if nargin < 7 || isempty(snNodeVec)
     snNodeVec   = strings(numUsers,1);
     snTypeVec   = strings(numUsers,1);
     snSinrDbVec = nan(numUsers,1);
+end
+if nargin < 10 || isempty(bufBits)
+    bufBits = inf(numUsers,1);
+    dtS = 1;
 end
 
 capacityMbpsVec   = nan(numUsers,1);
@@ -1073,10 +1243,14 @@ linkSinr = [sinrDbVec(conn); snSinrDbVec(hasSn)];
 linkIsMn = [true(sum(conn),1); false(sum(hasSn),1)];
 nL = numel(linkNode);
 
-% Πλήθος ζεύξεων ανά κόμβο (ίσος διαμοιρασμός εύρους).
-[~, ~, grp] = unique(linkNode);
-nodeCount = accumarray(grp(:), 1);
-linkLoad  = nodeCount(grp(:));
+% Πλήθος ζεύξεων με δεδομένα ανά κόμβο (ίσος διαμοιρασμός εύρους)· η ζεύξη
+% χρήστη χωρίς δεδομένα μετράει μόνο για τη δική της χωρητικότητα.
+active     = conn & bufBits > 0;
+linkActive = active(linkUser);
+[useNode, ~, grp] = unique(linkNode);
+grp = grp(:);
+nodeActive = accumarray(grp, double(linkActive), [numel(useNode) 1]);
+linkLoad   = nodeActive(grp) + ~linkActive;
 
 bsPowerW  = simParameters.Power.NumTrx * ...
     (simParameters.Power.P0 + simParameters.Power.DeltaP * alloc.pOutPerChainW);
@@ -1108,9 +1282,21 @@ for l = 1:nL
     end
 end
 
+% Χρόνος μετάδοσης στο βήμα και bits που παραδίδονται· χρήστης με δεδομένα
+% αλλά χωρίς ρυθμό κρατά το μερίδιό του όλο το βήμα.
+busyS = zeros(numUsers,1);
+deliveredBits = zeros(numUsers,1);
+canTx = active & capUser > 0;
+busyS(active) = dtS;
+busyS(canTx)  = min(dtS, bufBits(canTx) ./ capUser(canTx));
+deliveredBits(canTx) = capUser(canTx) .* busyS(canTx);
+% Χρήση PRB του κόμβου: μερίδιο κάθε ζεύξης x κλάσμα του βήματος σε μετάδοση.
+useLink = double(linkActive) .* busyS(linkUser) / dtS ./ linkLoad;
+useVal  = accumarray(grp, useLink, [numel(useNode) 1]);
+
 for u = find(conn)'
     capacityMbpsVec(u)   = capUser(u) * 1e-6;
-    throughputMbpsVec(u) = capUser(u) * 1e-6;
+    throughputMbpsVec(u) = deliveredBits(u) / dtS * 1e-6;
     % Κατάσταση υπηρεσίας, επί του συνολικού εύρους των κόμβων του χρήστη.
     if capUser(u) / bwUser(u) >= alloc.targetNormalizedSe
         serviceStateVec(u) = "Served";
@@ -1154,6 +1340,31 @@ end
 
 function s = ternaryStr(cond, a, b)
 if cond, s = a; else, s = b; end
+end
+
+function n = poissonRand(mu, N)
+% N τιμές Poisson με μέση τιμή mu (μέθοδος Knuth, για μικρό mu).
+n = zeros(N,1);
+if mu <= 0
+    return;
+end
+L = exp(-mu);
+for i = 1:N
+    k = 0;
+    p = rand;
+    while p > L
+        k = k + 1;
+        p = p * rand;
+    end
+    n(i) = k;
+end
+end
+
+function q = quantizeQOffsetDb(offsetDb)
+% Πλησιέστερη τιμή του Q-OffsetRange (TS 38.331), συμμετρικά.
+levels = [0:6, 8:2:24];
+[~, k] = min(abs(levels - abs(offsetDb(:))), [], 2);
+q = reshape(sign(offsetDb(:)) .* levels(k)', size(offsetDb));
 end
 
 function [nodes, rho] = virtualLoad(nodeVec, sinrDbVec, targetNormalizedSe, maxSe, minUsableDb)
