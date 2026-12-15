@@ -1,0 +1,13 @@
+Compared with 20261215_114144_runSimulation_calib256-lam0
+
+  ~ checksRun : 3000  ->  58010
+  ~ datasetBytes : 11595817  ->  2.2611336e+08
+  ~ datasetPath : /home/georgez/Desktop/Thesis/runs/2026-12-15_calib256_lam0.65/Dataset/dataset.csv  ->  /home/georgez/Desktop/Thesis/runs/2026-12-15_full_5801s_256qam/Dataset/dataset.csv
+  ~ datasetSha256 : 753268d5609109c9ef859332dfee456745e955cac7e2d1ae17c62a808f438ef8  ->  4650f795b6ec80456f0f55eb2c41db0785613e49dae1b165a2cf93f56f545af4
+  ~ handoverEvents : 6880  ->  134676
+  ~ handoverEventsPath : /home/georgez/Desktop/Thesis/runs/2026-12-15_calib256_lam0.65/Dataset/handover_events.mat  ->  /home/georgez/Desktop/Thesis/runs/2026-12-15_full_5801s_256qam/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : 8f1cc6b2118a16120ee3caa64e1b83f859acc97c3edb67b494b3015ea2d8543f  ->  6253e2c70b781d841bbceb3cd0f6f960908357bd9fc5eef5267243a7411c4ebe
+  ~ numRows : 34200  ->  661770
+  ~ numSteps : 3000  ->  58010
+  ~ simulatedTime_s : 300  ->  5801
+  ~ walker.minMaxElevation_deg : 28.337973  ->  20.8011
