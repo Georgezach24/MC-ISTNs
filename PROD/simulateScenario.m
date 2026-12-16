@@ -90,11 +90,30 @@ if pOutPerChainW > earthPmaxW
 end
 
 %% ------------------ Διαλείψεις ------------------
-% Δορυφόρος: Shadowed Rician (Abdi et al. 2003)· συσχέτιση σκίασης 37 m
-% (TR 38.811 Πίν. 6.7.2-3a).
-satFadeElevRangeDeg = [20 80];   % πεδίο ισχύος της εξ. (19)
-satShadowDcorrM     = 37;
-terrKdBLos          = 9;         % Rician K επίγειο LOS, TR 38.901 Πίν. 7.5-6
+terrKdBLos = 9;   % Rician K επίγειο LOS, TR 38.901 Πίν. 7.5-6
+% Δορυφορικό κανάλι (satParameters.ChannelModel):
+%   "38.811" (προεπιλογή): TR 38.811 V15.4.0 §6.6.1-6.6.2, §6.7.2, σενάριο
+%            satParameters.NtnScenario ("DenseUrban", "Urban", "Suburban", "Rural").
+%   "ShadowedRician": Abdi et al. 2003 (ανάλυση ευαισθησίας).
+satChannelModel = "38.811";
+if isfield(satParameters, 'ChannelModel') && ~isempty(satParameters.ChannelModel)
+    satChannelModel = string(satParameters.ChannelModel);
+end
+switch satChannelModel
+    case "38.811"
+        ntnScenario = "Urban";
+        if isfield(satParameters, 'NtnScenario') && ~isempty(satParameters.NtnScenario)
+            ntnScenario = string(satParameters.NtnScenario);
+        end
+        ntnTab = ntnChannelTables38811(ntnScenario, satParameters.CarrierFrequency);
+    case "ShadowedRician"
+        satFadeElevRangeDeg = [20 80];   % πεδίο ισχύος της εξ. (19)
+        satShadowDcorrM     = 37;        % TR 38.811 Πίν. 6.7.2-3a (SF, LOS)
+    otherwise
+        error('simulateScenario:SatChannelModel', ...
+            'Unknown satParameters.ChannelModel "%s"; valid: "38.811", "ShadowedRician".', ...
+            satChannelModel);
+end
 
 %% ------------------ A3: υστέρηση και χρόνος επιβεβαίωσης ------------------
 % TS 38.331 §5.5.4.4 / §6.3.2. Χωρίς simParameters.Mobility: 0 dB, 0 ms.
@@ -276,10 +295,21 @@ hasPrevState = ~isempty(prevChannelState) && ...
     isfield(prevChannelState, 'LosLatent') && ...
     isequal(size(prevChannelState.IsLOS), [numUsers, numSites]) && ...
     (~useSoftLos || isfield(prevChannelState, 'SfLos_dB'));
-% Κρυφή γκαουσιανή μεταβλητή της δορυφορικής σκίασης ανά (χρήστη, δορυφόρο).
+% Κρυφές γκαουσιανές N(0,1) του δορυφορικού καναλιού ανά (χρήστη, δορυφόρο)·
+% NaN = δορυφόρος εκτός ορίζοντα.
+%   Shadowed Rician: σκίαση της LOS συνιστώσας.
+%   TR 38.811: κατάσταση LOS, SF σε LOS, SF σε NLOS, K (χωριστές διεργασίες
+%   LOS/NLOS, TR 38.901 §7.6.3.1· συσχέτιση SF-K 0, TR 38.811 Πίν. 6.7.2-xa).
 hasPrevSatShadow = hasPrevState && isfield(prevChannelState, 'SatShadowLatent') && ...
     isequal(size(prevChannelState.SatShadowLatent), [numUsers, numSats]);
-satShadowLatentMat = nan(numUsers,numSats);   % NaN = δορυφόρος εκτός ορίζοντα
+satShadowLatentMat = nan(numUsers,numSats);
+hasPrevSat811 = hasPrevState && isfield(prevChannelState, 'SatLosLatent') && ...
+    isequal(size(prevChannelState.SatLosLatent), [numUsers, numSats]);
+satLosLatentMat    = nan(numUsers,numSats);
+satSfLosLatentMat  = nan(numUsers,numSats);
+satSfNlosLatentMat = nan(numUsers,numSats);
+satKLatentMat      = nan(numUsers,numSats);
+satIsLosMat        = false(numUsers,numSats);   % διαγνωστικό (κατάσταση LOS της ζεύξης)
 
 % Κατάσταση φίλτρου L3 ανά υποψήφιο (NaN = καμία μέτρηση).
 hasPrevFilt = hasPrevState && isfield(prevChannelState, 'FiltSinrBs_dB') && ...
@@ -312,6 +342,10 @@ end
 
 lambdaSat    = physconst('LightSpeed') / satParameters.CarrierFrequency;
 noiseSatLinW = 10^(noisePowerSAT_dBW/10);
+% Soft LOS του δορυφόρου (TR 38.901 εξ. 7.6-18), d_LOS του σεναρίου.
+if satChannelModel == "38.811"
+    softLosKSat = sqrt(ntnTab.DcorrLosM / lambdaSat);
+end
 
 %% ------------------ Επιλογή Καλύτερου Κόμβου (βάσει SINR) ------------------
 useWrapAround = isfield(simParameters, 'BsImageGeo') && ~isempty(simParameters.BsImageGeo);
@@ -542,13 +576,26 @@ for u = 1:numUsers
     satElevRow  = nan(1,numSats);
     satRangeRow = nan(1,numSats);
     for k = actSat
-        % Σκίαση AR(1) ανά δορυφόρο· νέα τιμή όταν ο δορυφόρος μόλις ανέτειλε.
-        if hasPrevSatShadow && isfinite(prevChannelState.SatShadowLatent(u,k))
-            rhoSat = exp(-userMoveDistance / satShadowDcorrM);
-            satShadowLatentMat(u,k) = rhoSat*prevChannelState.SatShadowLatent(u,k) + ...
-                sqrt(1 - rhoSat^2)*randn();
+        % Κρυφές μεταβλητές AR(1) με την κίνηση του χρήστη (TR 38.901 §7.6.3,
+        % εξ. 7.4-5)· νέες τιμές όταν ο δορυφόρος μόλις ανέτειλε.
+        if satChannelModel == "38.811"
+            if hasPrevSat811
+                zPrev = [prevChannelState.SatLosLatent(u,k), prevChannelState.SatSfLosLatent(u,k), ...
+                         prevChannelState.SatSfNlosLatent(u,k), prevChannelState.SatKLatent(u,k)];
+            else
+                zPrev = nan(1,4);
+            end
+            satLosLatentMat(u,k)    = arLatent(zPrev(1), userMoveDistance, ntnTab.DcorrLosM);
+            satSfLosLatentMat(u,k)  = arLatent(zPrev(2), userMoveDistance, ntnTab.DcorrSfLosM);
+            satSfNlosLatentMat(u,k) = arLatent(zPrev(3), userMoveDistance, ntnTab.DcorrSfNlosM);
+            satKLatentMat(u,k)      = arLatent(zPrev(4), userMoveDistance, ntnTab.DcorrKM);
         else
-            satShadowLatentMat(u,k) = randn();
+            if hasPrevSatShadow
+                zPrev = prevChannelState.SatShadowLatent(u,k);
+            else
+                zPrev = NaN;
+            end
+            satShadowLatentMat(u,k) = arLatent(zPrev, userMoveDistance, satShadowDcorrM);
         end
 
         elevSat       = satElevAll(u,k);
@@ -560,21 +607,30 @@ for u = 1:numUsers
         if elevSat < satParameters.MinElevationDeg
             continue;
         end
-        satPathLoss = fspl(slantRangeSat, lambdaSat);
+        satPathLoss = fspl(slantRangeSat, lambdaSat);   % FSPL, TR 38.811 εξ. 6.6-2
 
-        % Απόσβεση αερίων (TR 38.811 §6.6.4)· βροχή και σπινθηρισμός δεν μοντελοποιούνται.
+        % Απόσβεση αερίων (TR 38.811 §6.6.4). Βροχή/νέφη: αμελητέα κάτω από 6 GHz
+        % (§6.6.5)· ιονοσφαιρικός σπινθηρισμός: 0 dB για γεωγραφικό πλάτος 20°-60°
+        % (§6.6.6.1.4)· τροποσφαιρικός: μόνο πάνω από 6 GHz (§6.6.6.2).
         gasAttenuationDb = gasAttenuationSlantP676(satParameters.CarrierFrequency, elevSat);
         satPathLoss = satPathLoss + gasAttenuationDb;
 
-        % Shadowed Rician με χρονική συσχέτιση της σκίασης.
-        if isfield(satParameters, 'ShadowingState') && ~isempty(satParameters.ShadowingState)
-            [b0, mNak, omega] = shadowedRicianStateParams(satParameters.ShadowingState);
+        if satChannelModel == "38.811"
+            % SF + CL (§6.6.2), LOS (§6.6.1), K (§6.7.2).
+            [satPlRow(k), satIsLosMat(u,k)] = ntnLinkLoss38811(ntnTab, elevSat, satPathLoss, ...
+                satLosLatentMat(u,k), satSfLosLatentMat(u,k), satSfNlosLatentMat(u,k), ...
+                satKLatentMat(u,k), measNAvgSat(u), useSoftLos, softLosKSat);
         else
-            elevClamped = min(max(elevSat, satFadeElevRangeDeg(1)), satFadeElevRangeDeg(2));
-            [b0, mNak, omega] = shadowedRicianElevParams(elevClamped);
+            % Shadowed Rician με χρονική συσχέτιση της σκίασης.
+            if isfield(satParameters, 'ShadowingState') && ~isempty(satParameters.ShadowingState)
+                [b0, mNak, omega] = shadowedRicianStateParams(satParameters.ShadowingState);
+            else
+                elevClamped = min(max(elevSat, satFadeElevRangeDeg(1)), satFadeElevRangeDeg(2));
+                [b0, mNak, omega] = shadowedRicianElevParams(elevClamped);
+            end
+            uShadow = 0.5*erfc(-satShadowLatentMat(u,k)/sqrt(2));   % γκαουσιανή -> ομοιόμορφη
+            satPlRow(k) = satPathLoss - shadowedRicianFadingDb(b0, mNak, omega, measNAvgSat(u), uShadow);
         end
-        uShadow = 0.5*erfc(-satShadowLatentMat(u,k)/sqrt(2));   % γκαουσιανή -> ομοιόμορφη
-        satPlRow(k) = satPathLoss - shadowedRicianFadingDb(b0, mNak, omega, measNAvgSat(u), uShadow);
     end
 
     % Παρεμβολή μόνο από ορατές δέσμες της ίδιας ζώνης (TR 38.821 §6.1.1.1).
@@ -972,6 +1028,11 @@ newChannelState.UserGeo         = user_geo;
 newChannelState.IsLOS           = losMat;
 newChannelState.LosLatent       = losLatentMat;
 newChannelState.SatShadowLatent = satShadowLatentMat;
+newChannelState.SatLosLatent    = satLosLatentMat;
+newChannelState.SatSfLosLatent  = satSfLosLatentMat;
+newChannelState.SatSfNlosLatent = satSfNlosLatentMat;
+newChannelState.SatKLatent      = satKLatentMat;
+newChannelState.SatIsLOS        = satIsLosMat;
 newChannelState.ShadowFading_dB = sfMat;
 newChannelState.SfLos_dB        = sfLosMat;
 newChannelState.SfNlos_dB       = sfNlosMat;
@@ -1474,6 +1535,96 @@ function isValid = isValidTerrestrialLink(d2D, hUT, fcHz)
 isValid = d2D  >= 10   & d2D  <= 5000 & ...
           hUT  >= 1.5  & hUT  <= 22.5 & ...
           fcHz >= 0.5e9 & fcHz <= 100e9;
+end
+
+function z = arLatent(zPrev, moveM, dCorrM)
+% Κρυφή N(0,1) με αυτοσυσχέτιση exp(-Δd/d_corr) (TR 38.901 εξ. 7.4-5)·
+% χωρίς προηγούμενη τιμή (NaN): ανεξάρτητο δείγμα.
+if isfinite(zPrev)
+    r = exp(-moveM / dCorrM);
+    z = r*zPrev + sqrt(1 - r^2)*randn();
+else
+    z = randn();
+end
+end
+
+function T = ntnChannelTables38811(scenario, fcHz)
+% Παράμετροι του καναλιού δορυφόρου-χρήστη, TR 38.811 V15.4.0, S-band, στις
+% γωνίες αναφοράς 10°:10°:90°.
+%   PLos                     Πίν. 6.6.1-1
+%   SfLosDb/SfNlosDb/ClNlosDb Πίν. 6.6.2-1 (Dense Urban), 6.6.2-2 (Urban),
+%                            6.6.2-3 (Suburban, Rural)
+%   KMuDb/KSdDb (LOS), αποστάσεις συσχέτισης SF και K: Πίν. 6.7.2-1a..8a
+%   DcorrLosM: κατάσταση LOS (το TR 38.811 δεν την ορίζει)· d_LOS του
+%   αντίστοιχου σεναρίου του TR 38.901 (Πίν. 7.6.3.1-2): UMa 50 m, RMa 60 m.
+if fcHz >= 6e9
+    error('ntnChannelTables38811:Band', ...
+        'Only the S-band tables of TR 38.811 are implemented (carrier %.2f GHz).', fcHz/1e9);
+end
+T = struct('Scenario', string(scenario), 'ElevRefDeg', 10:10:90);
+clDenseUrbanUrban = [34.3 30.9 29.0 27.7 26.8 26.2 25.8 25.5 25.5];
+switch string(scenario)
+    case "DenseUrban"
+        T.PLos     = [28.2 33.1 39.8 46.8 53.7 61.2 73.8 82.0 98.1] / 100;
+        T.SfLosDb  = [3.5 3.4 2.9 3.0 3.1 2.7 2.5 2.3 1.2];
+        T.SfNlosDb = [15.5 13.9 12.4 11.7 10.6 10.5 10.1 9.2 9.2];
+        T.ClNlosDb = clDenseUrbanUrban;
+        T.KMuDb    = [4.4 9.0 9.3 7.9 7.4 7.0 6.9 6.5 6.8];
+        T.KSdDb    = [3.3 6.6 6.1 4.0 3.0 2.6 2.2 2.1 1.9];
+        T.DcorrSfLosM = 37; T.DcorrSfNlosM = 50; T.DcorrKM = 12; T.DcorrLosM = 50;
+    case "Urban"
+        T.PLos     = [24.6 38.6 49.3 61.3 72.6 80.5 91.9 96.8 99.2] / 100;
+        T.SfLosDb  = 4*ones(1,9);
+        T.SfNlosDb = 6*ones(1,9);
+        T.ClNlosDb = clDenseUrbanUrban;
+        T.KMuDb    = [31.83 18.78 10.49 7.46 6.52 5.47 4.54 4.03 3.68];
+        T.KSdDb    = [13.84 13.78 10.42 8.01 8.27 7.26 5.53 4.49 3.14];
+        T.DcorrSfLosM = 37; T.DcorrSfNlosM = 50; T.DcorrKM = 12; T.DcorrLosM = 50;
+    case {"Suburban", "Rural"}
+        T.PLos     = [78.2 86.9 91.9 92.9 93.5 94.0 94.9 95.2 99.8] / 100;
+        T.SfLosDb  = [1.79 1.14 1.14 0.92 1.42 1.56 0.85 0.72 0.72];
+        T.SfNlosDb = [8.93 9.08 8.78 10.25 10.56 10.74 10.17 11.52 11.52];
+        T.ClNlosDb = [19.52 18.17 18.42 18.28 18.63 17.68 16.50 16.30 16.30];
+        if string(scenario) == "Suburban"
+            T.KMuDb = [11.40 19.45 20.80 21.20 21.60 19.75 12.00 12.85 12.85];
+            T.KSdDb = [6.26 10.32 16.34 15.63 14.22 14.19 5.70 9.91 9.91];
+            T.DcorrSfLosM = 37; T.DcorrSfNlosM = 50; T.DcorrKM = 12; T.DcorrLosM = 50;
+        else
+            T.KMuDb = [24.72 12.31 8.05 6.21 5.04 4.42 3.92 3.65 3.59];
+            T.KSdDb = [5.07 5.75 5.46 5.23 3.95 3.75 2.56 1.77 1.77];
+            T.DcorrSfLosM = 37; T.DcorrSfNlosM = 120; T.DcorrKM = 40; T.DcorrLosM = 60;
+        end
+    otherwise
+        error('ntnChannelTables38811:Scenario', ...
+            'Unknown NTN scenario "%s"; valid: "DenseUrban", "Urban", "Suburban", "Rural".', scenario);
+end
+end
+
+function [plDb, isLos] = ntnLinkLoss38811(T, elevDeg, fsplGasDb, zLos, zSfLos, zSfNlos, zK, ...
+    nAvg, useSoftLos, softLosK)
+% Απώλειες ζεύξης δορυφόρου-χρήστη (dB), TR 38.811:
+%   PL = FSPL + αέρια + SF + CL                    (εξ. 6.6-1, 6.6-4)
+%   SF ~ N(0, σ_SF²) ανά κατάσταση· CL = 0 σε LOS   (§6.6.2)
+%   LOS με πιθανότητα P_LOS                         (§6.6.1)
+%   γρήγορες διαλείψεις: Rician με K ~ N(μ_K, σ_K) dB σε LOS, Rayleigh σε NLOS
+%   (§6.7.2), μέσος όρος nAvg δειγμάτων.
+% Τιμές της πλησιέστερης γωνίας αναφοράς (§6.6.1, §6.6.2).
+% Κρυφές μεταβλητές z ~ N(0,1): η κατάσταση LOS όπως στη spatiallyConsistentLos.
+i = min(max(round(elevDeg/10), 1), numel(T.ElevRefDeg));
+pLos  = T.PLos(i);
+isLos = 0.5*erfc(-zLos/sqrt(2)) < pLos;
+kDb   = T.KMuDb(i) + T.KSdDb(i)*zK;
+plL = fsplGasDb + T.SfLosDb(i)*zSfLos - smallScaleFadingDb(true, kDb, nAvg);
+plN = fsplGasDb + T.ClNlosDb(i) + T.SfNlosDb(i)*zSfNlos - smallScaleFadingDb(false, [], nAvg);
+if useSoftLos
+    % Soft LOS (TR 38.901 §7.6.3.3, εξ. 7.6-18/19), όπως στο επίγειο σκέλος.
+    losSoft = 0.5 + atan(softLosK*(-zLos + sqrt(2)*erfinv(2*pLos - 1)))/pi;
+    plDb = -10*log10(losSoft*10^(-plL/10) + (1 - losSoft)*10^(-plN/10));
+elseif isLos
+    plDb = plL;
+else
+    plDb = plN;
+end
 end
 
 function [b0, m, omega] = shadowedRicianElevParams(elevDeg)
