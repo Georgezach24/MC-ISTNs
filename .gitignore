@@ -11,3 +11,6 @@ Handover_Strategies_for_Low-Altitude_Wireless_Networks_LAWN_in_6G_Evolution_and_
 # Τα εκπαιδευμένα pipelines (δεκάδες MB, ξαναγράφονται σε κάθε εκπαίδευση).
 # Το SHA-256 και το μέγεθός τους καταγράφονται στο metrics.json.
 Model/results*/pipeline_*.joblib
+
+# Αρχεία MATLAB (.mat): μεγάλα, δεν ανεβαίνουν στο GitHub.
+*.mat

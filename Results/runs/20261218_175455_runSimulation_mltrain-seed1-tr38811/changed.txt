@@ -1,0 +1,14 @@
+Compared with 20261218_110337_runSimulation_test300-tr38811-urban
+
+  ~ checksRun : 3000  ->  58010
+  ~ datasetBytes : 11590204  ->  2.2646262e+08
+  ~ datasetPath : /home/georgez/Desktop/Thesis/runs/2026-12-18_test300_tr38811_urban/Dataset/dataset.csv  ->  /home/georgez/Desktop/Thesis/runs/2026-12-18_mltrain_seed1_tr38811/Dataset/dataset.csv
+  ~ datasetSha256 : 643d92f87f3a4aec0a2bf744cae3912fb3a152c506aa7516b37d62caf6140193  ->  85389545bb98f431185ed3cb2d1e050b805c8ec8e3388e3fc1cdea27406410ba
+  ~ handoverEvents : 10076  ->  197284
+  ~ handoverEventsPath : /home/georgez/Desktop/Thesis/runs/2026-12-18_test300_tr38811_urban/Dataset/handover_events.mat  ->  /home/georgez/Desktop/Thesis/runs/2026-12-18_mltrain_seed1_tr38811/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : 8bab2c2a070dfe753d6bca4218f69fda9411f93b8e1cf78a1877805b0a1037d9  ->  ad25fbf7d4f4e041e9e2f79594cb216fb0ec03f3b5ae6a341af4c3560daaa739
+  ~ numRows : 34200  ->  661770
+  ~ numSteps : 3000  ->  58010
+  ~ rngSeed : 42  ->  1
+  ~ simulatedTime_s : 300  ->  5801
+  ~ walker.minMaxElevation_deg : 28.337973  ->  20.8011

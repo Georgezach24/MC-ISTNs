@@ -1,0 +1,9 @@
+Compared with 20261218_175455_runSimulation_mltrain-seed1-tr38811
+
+  ~ datasetBytes : 2.2646262e+08  ->  2.263998e+08
+  ~ datasetPath : /home/georgez/Desktop/Thesis/runs/2026-12-18_mltrain_seed1_tr38811/Dataset/dataset.csv  ->  /home/georgez/Desktop/Thesis/runs/2026-12-18_full_5801s_tr38811/Dataset/dataset.csv
+  ~ datasetSha256 : 85389545bb98f431185ed3cb2d1e050b805c8ec8e3388e3fc1cdea27406410ba  ->  7bbcab96a570f01e27d611fc1aca4c3462ad278671a463fe4b93fda80fdcd1f0
+  ~ handoverEvents : 197284  ->  196109
+  ~ handoverEventsPath : /home/georgez/Desktop/Thesis/runs/2026-12-18_mltrain_seed1_tr38811/Dataset/handover_events.mat  ->  /home/georgez/Desktop/Thesis/runs/2026-12-18_full_5801s_tr38811/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : ad25fbf7d4f4e041e9e2f79594cb216fb0ec03f3b5ae6a341af4c3560daaa739  ->  0a3e7b27897dede805a158008d870a31dbe2659ceb8edb498e6e1a842814bf3c
+  ~ rngSeed : 1  ->  42
