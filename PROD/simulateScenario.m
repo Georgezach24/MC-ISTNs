@@ -359,12 +359,28 @@ uLon  = user_geo(:,2);
 hUtV  = user_geo(:,3);
 % Wrap-around: κάθε ζεύξη από το πλησιέστερο αντίγραφο του site.
 if useWrapAround
-    imgLatRow = reshape(bsImageGeo(:,:,1), 1, []);
-    imgLonRow = reshape(bsImageGeo(:,:,2), 1, []);
-    nImgPts   = numel(imgLatRow);
-    dImgAll = distance(repmat(uLat, 1, nImgPts), repmat(uLon, 1, nImgPts), ...
-        repmat(imgLatRow, numUsers, 1), repmat(imgLonRow, numUsers, 1), wgs84);
-    [gdAll, nearImgAll] = min(reshape(dImgAll, numUsers, numSites, []), [], 3);
+    % Τα δύο πλησιέστερα αντίγραφα κάθε site με επίπεδη προσέγγιση (μόνο για
+    % την επιλογή)· από αυτά, το πλησιέστερο με γεωδαιτική απόσταση.
+    nImg     = size(bsImageGeo, 2);
+    siteIdxM = repmat(1:numSites, numUsers, 1);
+    oneM     = ones(numUsers, numSites);
+    dApprox  = ((uLon - reshape(bsImageGeo(:,:,2), 1, []))*cosd(mean(uLat))).^2 + ...
+               (uLat - reshape(bsImageGeo(:,:,1), 1, [])).^2;
+    [~, ordImg] = sort(reshape(dApprox, numUsers, numSites, nImg), 3);
+    nTry  = min(2, nImg);
+    gdTry = zeros(numUsers, numSites, nTry);
+    for t = 1:nTry
+        imgT = ordImg(:,:,t);
+        gdTry(:,:,t) = distance(repmat(uLat, 1, numSites), repmat(uLon, 1, numSites), ...
+            bsImageGeo(sub2ind(size(bsImageGeo), siteIdxM, imgT, oneM)), ...
+            bsImageGeo(sub2ind(size(bsImageGeo), siteIdxM, imgT, 2*oneM)), wgs84);
+    end
+    [gdAll, tBest] = min(gdTry, [], 3);
+    nearImgAll = ordImg(:,:,1);
+    if nTry > 1
+        img2 = ordImg(:,:,2);
+        nearImgAll(tBest == 2) = img2(tBest == 2);
+    end
 else
     gdAll = distance(repmat(siteGeo(:,1)', numUsers, 1), repmat(siteGeo(:,2)', numUsers, 1), ...
         repmat(uLat, 1, numSites), repmat(uLon, 1, numSites), wgs84);
@@ -423,290 +439,255 @@ for k = actSat
 end
 cellNames = "BS" + string((1:numBs)');
 satNames  = "SAT-" + string((1:numSats)');
-for u = 1:numUsers
-    userBestSinr      = -Inf;
-    userBestNode      = "";
-    userBestType      = "";
-    userBestDistance  = NaN;
-    userBestPathLoss  = NaN;
-    userBestElevation = NaN;
 
-    userMoveDistance = userMoveAll(u);
+% Οι κληρώσεις του καναλιού γίνονται για όλες τις ζεύξεις μαζί (πίνακες
+% χρήστες x site / χρήστες x δορυφόροι)· κάθε ζεύξη έχει τις δικές της
+% ανεξάρτητες τιμές, όπως και ανά ζεύξη. Οι άκυρες ζεύξεις αγνοούνται.
 
-    %% ===== Επίγειοι υποψήφιοι =====
-    % Κληρώσεις ανά ζεύξη (LOS, σκίαση, γρήγορες διαλείψεις), σειρά χρήστης -> site.
-    for b = 1:numSites
-        if ~validLinkMat(u,b)
-            sfMat(u,b) = 0;
-            continue;
-        end
+%% ===== Επίγειοι υποψήφιοι =====
+vL = validLinkMat;
+% Κατάσταση LOS με χωρική συνέπεια (TR 38.901 §7.4.2, §7.6.3.3), συσχέτιση 50 m.
+zLosT = randn(numUsers, numSites);
+if hasPrevState
+    rLos = exp(-userMoveAll / 50);
+    losLatentMat = rLos .* prevChannelState.LosLatent + sqrt(1 - rLos.^2) .* zLosT;
+else
+    losLatentMat = zLosT;
+end
+losLatentMat(~vL) = 0;
+losMat = vL & (0.5*erfc(-losLatentMat/sqrt(2)) < pLosAll);   % γκαουσιανή -> ομοιόμορφη
+pLosMat(vL) = pLosAll(vL);
+% Πλήθος δειγμάτων της μέτρησης ανά ζεύξη (κατηγορία ταχύτητας του χρήστη).
+nAvgTerrLink = repmat(measNAvgTerr, 1, numSites);
 
-        % Κατάσταση LOS με χωρική συνέπεια (TR 38.901 §7.4.2, §7.6.3.3).
-        pLos = pLosAll(u,b);
-        if hasPrevState
-            prevIsLos  = prevChannelState.IsLOS(u,b);
-            prevSF     = prevChannelState.ShadowFading_dB(u,b);
-            prevLatent = prevChannelState.LosLatent(u,b);
-        else
-            prevIsLos  = false;
-            prevSF     = 0;
-            prevLatent = 0;
-        end
-        [isLos, losLatent] = spatiallyConsistentLos(pLos, userMoveDistance, ...
-            hasPrevState, prevLatent);
-        pLosMat(u,b)      = pLos;
-        losMat(u,b)       = isLos;
-        losLatentMat(u,b) = losLatent;
-
-        if useSoftLos
-            % Soft LOS (TR 38.901 §7.6.3.3, εξ. 7.6-18/19).
-            losSoft = 0.5 + atan(softLosK*(-losLatent + sqrt(2)*erfinv(2*pLos - 1)))/pi;
-            losSoftMat(u,b) = losSoft;
-            if hasPrevState
-                rhoL = shadowFadingCorrelation(userMoveDistance, simParameters.PathLoss.Scenario, true);
-                rhoN = shadowFadingCorrelation(userMoveDistance, simParameters.PathLoss.Scenario, false);
-                sfL = rhoL*prevChannelState.SfLos_dB(u,b)  + sqrt(1 - rhoL^2)*sfSigmaLosMat(u,b)*randn();
-                sfN = rhoN*prevChannelState.SfNlos_dB(u,b) + sqrt(1 - rhoN^2)*sfSigmaNlosMat(u,b)*randn();
-            else
-                sfL = sfSigmaLosMat(u,b)*randn();
-                sfN = sfSigmaNlosMat(u,b)*randn();
-            end
-            sfLosMat(u,b) = sfL; sfNlosMat(u,b) = sfN;
-            sfMat(u,b) = isLos*sfL + (~isLos)*sfN;   % διαγνωστικό
-            plL = plLosMat(u,b)  + sfL - smallScaleFadingDb(true,  terrKdBLos, measNAvgTerr(u));
-            plN = plNlosMat(u,b) + sfN - smallScaleFadingDb(false, terrKdBLos, measNAvgTerr(u));
-            pathLossMat(u,b) = -10*log10(losSoft*10^(-plL/10) + (1 - losSoft)*10^(-plN/10));
-            continue;
-        end
-
-        rho = shadowFadingCorrelation(userMoveDistance, ...
-            simParameters.PathLoss.Scenario, isLos);
-        useCorrelatedSF = hasPrevState && (isLos == prevIsLos);
-
-        if isLos
-            pathLoss = plLosMat(u,b);  sigmaSF = sfSigmaLosMat(u,b);
-        else
-            pathLoss = plNlosMat(u,b); sigmaSF = sfSigmaNlosMat(u,b);
-        end
-
-        % Σκίαση log-normal (TR 38.901 §7.4.1), AR(1) με το προηγούμενο βήμα (§7.4.4).
-        if useCorrelatedSF
-            sfSample = rho*prevSF + sqrt(1 - rho^2) * sigmaSF * randn();
-        else
-            sfSample = sigmaSF * randn();
-        end
-        sfMat(u,b) = sfSample;
-        pathLoss = pathLoss + sfSample;
-
-        % Γρήγορες διαλείψεις Rician/Rayleigh, μέσος όρος NAvg δειγμάτων.
-        pathLoss = pathLoss - smallScaleFadingDb(isLos, terrKdBLos, measNAvgTerr(u));
-        pathLossMat(u,b) = pathLoss;
-    end
-
-    %% ===== Λαμβανόμενη ισχύς ανά κελί (dBW) =====
-    % Κέρδος τομέα (TR 38.901 Πίν. 7.8-1)· χωρίς τομείς: σταθερό EIRP.
-    cellPathLossMat(u,:) = pathLossMat(u, cellSite);
-    cellRange3DMat(u,:)  = range3DMat(u, cellSite);
-    if sectorized
-        phiSiteDeg   = 90 - azNorthAll(u,:)';   % GCS: από ανατολή, αριστερόστροφα
-        % Ζενιθιακή γωνία στο site (90° = οριζόντια, > 90° προς τα κάτω).
-        thetaSiteDeg = 90 + atand((siteGeo(:,3) - user_geo(u,3)) ./ groundDistanceMat(u,:)');
-        phiCell = mod(phiSiteDeg(cellSite) - cellBoresightDeg + 180, 360) - 180;
-        gainDb  = bsSectorGainDb(thetaSiteDeg(cellSite), phiCell, simParameters.BsAntenna);
-        rxDbW   = (simParameters.TxPower - 30) + gainDb' - cellPathLossMat(u,:);
+if useSoftLos
+    % Soft LOS (TR 38.901 §7.6.3.3, εξ. 7.6-18/19): μία διεργασία σκίασης ανά κατάσταση,
+    % AR(1) με το προηγούμενο βήμα (εξ. 7.4-5).
+    losSoftMat = 0.5 + atan(softLosK*(-losLatentMat + sqrt(2)*erfinv(2*pLosAll - 1)))/pi;
+    zSfL = randn(numUsers, numSites);
+    zSfN = randn(numUsers, numSites);
+    if hasPrevState
+        rhoL = shadowFadingCorrelation(userMoveAll, simParameters.PathLoss.Scenario, true);
+        rhoN = shadowFadingCorrelation(userMoveAll, simParameters.PathLoss.Scenario, false);
+        sfLosMat  = rhoL .* prevChannelState.SfLos_dB  + sqrt(1 - rhoL.^2) .* sfSigmaLosMat  .* zSfL;
+        sfNlosMat = rhoN .* prevChannelState.SfNlos_dB + sqrt(1 - rhoN.^2) .* sfSigmaNlosMat .* zSfN;
     else
-        rxDbW   = (simParameters.EIRP - 30) - cellPathLossMat(u,:);
+        sfLosMat  = sfSigmaLosMat  .* zSfL;
+        sfNlosMat = sfSigmaNlosMat .* zSfN;
     end
-    snrDbMat(u,:) = rxDbW - noisePowerBS_dBW;   % χωρίς παρεμβολή
-
-    %% ===== SINR ανά επίγειο υποψήφιο =====
-    % SINR = C/(I+N), reuse 1 (TR 38.821· M.2412-0 §8.4)· κάθε παρεμβάλλον
-    % κελί με βάρος τον φόρτο του (Nasri & Altman, εξ. 1).
-    noiseLinW   = 10^(noisePowerBS_dBW/10);
-    rxPowLinW   = 10.^(rxDbW/10);
-    rxPowLinW(~isfinite(rxPowLinW)) = 0;
-    intLinW     = rxPowLinW .* interfWBs;
-    totalIntLinW = sum(intLinW);
-
-    vb = isfinite(cellPathLossMat(u,:));
-    sinrRow = 10*log10(rxPowLinW(vb) ./ (noiseLinW + (totalIntLinW - intLinW(vb))));
-    sinrDbMat(u,vb) = sinrRow;
-    % Μέτρηση κινητικότητας (SS-SINR στα SSS, TS 38.215 §5.1.5): το SSB είναι το
-    % μόνο σήμα που εκπέμπεται πάντα (Trabelsi et al. §4.1), άρα παρεμβολή από
-    % όλα τα κελιά, φόρτος 100% (TR 36.839 §5.2.4 Σημ. 1, Πίν. 5.3.2.1).
-    measRow = 10*log10(rxPowLinW(vb) ./ (noiseLinW + (sum(rxPowLinW) - rxPowLinW(vb))));
-    % Φίλτρο L3.
-    fPrev = prevFiltBs(u,vb);
-    fNew  = measRow;
-    hasF  = isfinite(fPrev);
-    fNew(hasF) = (1 - l3Alpha)*fPrev(hasF) + l3Alpha*measRow(hasF);
-    filtSinrBsMat(u,vb) = fNew;
-
-    % Καλύτερο κελί: ο πρώτος με το μέγιστο SINR.
-    if any(vb)
-        vbIdx = find(vb);
-        [mxSinr, iMx] = max(sinrRow);
-        if mxSinr > userBestSinr
-            b = vbIdx(iMx);
-            userBestSinr      = mxSinr;
-            userBestNode      = cellNames(b);
-            userBestType      = "Terrestrial";
-            userBestDistance  = cellRange3DMat(u,b);
-            userBestPathLoss  = cellPathLossMat(u,b);
-            userBestElevation = NaN;
-        end
+    % Γρήγορες διαλείψεις Rician (LOS) και Rayleigh (NLOS), μέσος όρος NAvg δειγμάτων.
+    fadeL = nan(numUsers, numSites);  fadeN = nan(numUsers, numSites);
+    fadeL(vL) = smallScaleFadingDb(true(nnz(vL),1),  terrKdBLos, nAvgTerrLink(vL));
+    fadeN(vL) = smallScaleFadingDb(false(nnz(vL),1), terrKdBLos, nAvgTerrLink(vL));
+    plL = plLosMat  + sfLosMat  - fadeL;
+    plN = plNlosMat + sfNlosMat - fadeN;
+    pathLossMat = -10*log10(losSoftMat.*10.^(-plL/10) + (1 - losSoftMat).*10.^(-plN/10));
+    sfLosMat(~vL) = 0;  sfNlosMat(~vL) = 0;
+    losSoftMat(~vL) = NaN;  pathLossMat(~vL) = NaN;
+    sfMat = losMat.*sfLosMat + (~losMat).*sfNlosMat;   % διαγνωστικό
+else
+    % Σκίαση log-normal (TR 38.901 §7.4.1), AR(1) με το προηγούμενο βήμα (§7.4.4)
+    % όταν η κατάσταση LOS δεν άλλαξε.
+    sigmaSfMat = sfSigmaNlosMat;  sigmaSfMat(losMat) = sfSigmaLosMat(losMat);
+    plMean     = plNlosMat;       plMean(losMat)     = plLosMat(losMat);
+    zSf   = randn(numUsers, numSites);
+    sfMat = sigmaSfMat .* zSf;
+    if hasPrevState
+        rho   = shadowFadingCorrelation(userMoveAll, simParameters.PathLoss.Scenario, losMat);
+        corrM = losMat == prevChannelState.IsLOS;
+        sfCorr = rho .* prevChannelState.ShadowFading_dB + sqrt(1 - rho.^2) .* sigmaSfMat .* zSf;
+        sfMat(corrM) = sfCorr(corrM);
     end
+    fade = nan(numUsers, numSites);
+    fade(vL) = smallScaleFadingDb(losMat(vL), terrKdBLos, nAvgTerrLink(vL));
+    pathLossMat = plMean + sfMat - fade;
+    sfMat(~vL) = 0;  pathLossMat(~vL) = NaN;
+end
 
-    % Καλύτερος BS, πριν τη σύγκριση με τους δορυφόρους.
-    bestBsNodeVec(u) = userBestNode;
-    if isfinite(userBestSinr)
-        bestBsSinrDbVec(u) = userBestSinr;
-        if userBestSinr < minUsableSinrDb
-            bsUnavailReasonVec(u) = "BelowSinrFloor";
-        end
-    else
-        bsUnavailReasonVec(u) = "OutOfModelRange";
-    end
-    bestBsDistanceVec(u) = userBestDistance;
-    bestBsPathLossVec(u) = userBestPathLoss;
+%% ===== Λαμβανόμενη ισχύς ανά κελί (dBW) =====
+% Κέρδος τομέα (TR 38.901 Πίν. 7.8-1)· χωρίς τομείς: σταθερό EIRP.
+cellPathLossMat = pathLossMat(:, cellSite);
+cellRange3DMat  = range3DMat(:, cellSite);
+if sectorized
+    phiSiteDeg   = 90 - azNorthAll;   % GCS: από ανατολή, αριστερόστροφα
+    % Ζενιθιακή γωνία στο site (90° = οριζόντια, > 90° προς τα κάτω).
+    thetaSiteDeg = 90 + atand((siteGeo(:,3)' - hUtV) ./ groundDistanceMat);
+    phiCell = mod(phiSiteDeg(:, cellSite) - cellBoresightDeg' + 180, 360) - 180;
+    gainDb  = bsSectorGainDb(thetaSiteDeg(:, cellSite), phiCell, simParameters.BsAntenna);
+    rxDbW   = (simParameters.TxPower - 30) + gainDb - cellPathLossMat;
+else
+    rxDbW   = (simParameters.EIRP - 30) - cellPathLossMat;
+end
+snrDbMat = rxDbW - noisePowerBS_dBW;   % χωρίς παρεμβολή
 
-    %% ===== Δορυφορικοί υποψήφιοι =====
-    % Πρώτα οι απώλειες όλων: το SINR του καθενός εξαρτάται από τους υπόλοιπους.
-    satPlRow    = inf(1,numSats);
-    satElevRow  = nan(1,numSats);
-    satRangeRow = nan(1,numSats);
-    for k = actSat
-        % Κρυφές μεταβλητές AR(1) με την κίνηση του χρήστη (TR 38.901 §7.6.3,
-        % εξ. 7.4-5)· νέες τιμές όταν ο δορυφόρος μόλις ανέτειλε.
-        if satChannelModel == "38.811"
-            if hasPrevSat811
-                zPrev = [prevChannelState.SatLosLatent(u,k), prevChannelState.SatSfLosLatent(u,k), ...
-                         prevChannelState.SatSfNlosLatent(u,k), prevChannelState.SatKLatent(u,k)];
-            else
-                zPrev = nan(1,4);
-            end
-            satLosLatentMat(u,k)    = arLatent(zPrev(1), userMoveDistance, ntnTab.DcorrLosM);
-            satSfLosLatentMat(u,k)  = arLatent(zPrev(2), userMoveDistance, ntnTab.DcorrSfLosM);
-            satSfNlosLatentMat(u,k) = arLatent(zPrev(3), userMoveDistance, ntnTab.DcorrSfNlosM);
-            satKLatentMat(u,k)      = arLatent(zPrev(4), userMoveDistance, ntnTab.DcorrKM);
+%% ===== SINR ανά επίγειο υποψήφιο =====
+% SINR = C/(I+N), reuse 1 (TR 38.821· M.2412-0 §8.4)· κάθε παρεμβάλλον
+% κελί με βάρος τον φόρτο του (Nasri & Altman, εξ. 1).
+noiseLinW = 10^(noisePowerBS_dBW/10);
+rxPowLinW = 10.^(rxDbW/10);
+rxPowLinW(~isfinite(rxPowLinW)) = 0;
+intLinW   = rxPowLinW .* interfWBs;
+vbM       = isfinite(cellPathLossMat);
+sinrAll   = 10*log10(rxPowLinW ./ (noiseLinW + (sum(intLinW, 2) - intLinW)));
+sinrDbMat(vbM) = sinrAll(vbM);
+% Μέτρηση κινητικότητας (SS-SINR στα SSS, TS 38.215 §5.1.5): το SSB είναι το
+% μόνο σήμα που εκπέμπεται πάντα (Trabelsi et al. §4.1), άρα παρεμβολή από
+% όλα τα κελιά, φόρτος 100% (TR 36.839 §5.2.4 Σημ. 1, Πίν. 5.3.2.1).
+measAll = 10*log10(rxPowLinW ./ (noiseLinW + (sum(rxPowLinW, 2) - rxPowLinW)));
+% Φίλτρο L3 (TS 38.331 §5.5.3.2).
+filtAll = l3Filter(measAll, prevFiltBs, l3Alpha);
+filtSinrBsMat(vbM) = filtAll(vbM);
+
+% Καλύτερο κελί: ο πρώτος με το μέγιστο SINR.
+sinrForMax = sinrDbMat;  sinrForMax(~vbM) = -Inf;
+[mxBsSinr, bBest] = max(sinrForMax, [], 2);
+hasBs  = any(vbM, 2);
+bBestLin = sub2ind([numUsers, numBs], (1:numUsers)', bBest);
+userBestSinr      = -inf(numUsers,1);
+userBestNode      = strings(numUsers,1);
+userBestType      = strings(numUsers,1);
+userBestDistance  = nan(numUsers,1);
+userBestPathLoss  = nan(numUsers,1);
+userBestElevation = nan(numUsers,1);
+userBestSinr(hasBs)     = mxBsSinr(hasBs);
+userBestNode(hasBs)     = cellNames(bBest(hasBs));
+userBestType(hasBs)     = "Terrestrial";
+userBestDistance(hasBs) = cellRange3DMat(bBestLin(hasBs));
+userBestPathLoss(hasBs) = cellPathLossMat(bBestLin(hasBs));
+
+% Καλύτερος BS, πριν τη σύγκριση με τους δορυφόρους.
+bestBsNodeVec = userBestNode;
+bestBsSinrDbVec(hasBs) = userBestSinr(hasBs);
+bsUnavailReasonVec(hasBs & userBestSinr < minUsableSinrDb) = "BelowSinrFloor";
+bsUnavailReasonVec(~hasBs) = "OutOfModelRange";
+bestBsDistanceVec = userBestDistance;
+bestBsPathLossVec = userBestPathLoss;
+
+%% ===== Δορυφορικοί υποψήφιοι =====
+% Πρώτα οι απώλειες όλων: το SINR του καθενός εξαρτάται από τους υπόλοιπους.
+satPlMat    = inf(numUsers, numSats);   % Inf = δεν είναι ορατός
+satRangeMat = nan(numUsers, numSats);
+if ~isempty(actSat)
+    A = actSat;
+    satElevMat(:, A)  = satElevAll(:, A);
+    satRangeMat(:, A) = satRangeAll(:, A);
+    % Κρυφές μεταβλητές AR(1) με την κίνηση του χρήστη (TR 38.901 §7.6.3,
+    % εξ. 7.4-5)· νέες τιμές όταν ο δορυφόρος μόλις ανέτειλε.
+    if satChannelModel == "38.811"
+        if hasPrevSat811
+            zp = {prevChannelState.SatLosLatent(:,A), prevChannelState.SatSfLosLatent(:,A), ...
+                  prevChannelState.SatSfNlosLatent(:,A), prevChannelState.SatKLatent(:,A)};
         else
-            if hasPrevSatShadow
-                zPrev = prevChannelState.SatShadowLatent(u,k);
-            else
-                zPrev = NaN;
-            end
-            satShadowLatentMat(u,k) = arLatent(zPrev, userMoveDistance, satShadowDcorrM);
+            zp = repmat({nan(numUsers, numel(A))}, 1, 4);
         end
-
-        elevSat       = satElevAll(u,k);
-        slantRangeSat = satRangeAll(u,k);
-        satElevRow(k)  = elevSat;
-        satRangeRow(k) = slantRangeSat;
-        satElevMat(u,k) = elevSat;
-
-        if elevSat < satParameters.MinElevationDeg
-            continue;
+        satLosLatentMat(:,A)    = arLatent(zp{1}, userMoveAll, ntnTab.DcorrLosM);
+        satSfLosLatentMat(:,A)  = arLatent(zp{2}, userMoveAll, ntnTab.DcorrSfLosM);
+        satSfNlosLatentMat(:,A) = arLatent(zp{3}, userMoveAll, ntnTab.DcorrSfNlosM);
+        satKLatentMat(:,A)      = arLatent(zp{4}, userMoveAll, ntnTab.DcorrKM);
+    else
+        if hasPrevSatShadow
+            zp = prevChannelState.SatShadowLatent(:,A);
+        else
+            zp = nan(numUsers, numel(A));
         end
-        satPathLoss = fspl(slantRangeSat, lambdaSat);   % FSPL, TR 38.811 εξ. 6.6-2
+        satShadowLatentMat(:,A) = arLatent(zp, userMoveAll, satShadowDcorrM);
+    end
 
-        % Απόσβεση αερίων (TR 38.811 §6.6.4). Βροχή/νέφη: αμελητέα κάτω από 6 GHz
-        % (§6.6.5)· ιονοσφαιρικός σπινθηρισμός: 0 dB για γεωγραφικό πλάτος 20°-60°
-        % (§6.6.6.1.4)· τροποσφαιρικός: μόνο πάνω από 6 GHz (§6.6.6.2).
-        gasAttenuationDb = gasAttenuationSlantP676(satParameters.CarrierFrequency, elevSat);
-        satPathLoss = satPathLoss + gasAttenuationDb;
-
+    % Ορατές ζεύξεις: ανύψωση >= μάσκα.
+    visIdx = find(satElevMat >= satParameters.MinElevationDeg);
+    if ~isempty(visIdx)
+        [visU, ~] = ind2sub([numUsers, numSats], visIdx);
+        elevV = satElevMat(visIdx);
+        % FSPL (TR 38.811 εξ. 6.6-2) + απόσβεση αερίων (§6.6.4). Βροχή/νέφη: αμελητέα
+        % κάτω από 6 GHz (§6.6.5)· ιονοσφαιρικός σπινθηρισμός: 0 dB για γεωγραφικό
+        % πλάτος 20°-60° (§6.6.6.1.4)· τροποσφαιρικός: μόνο πάνω από 6 GHz (§6.6.6.2).
+        fsplGasV = fspl(satRangeMat(visIdx), lambdaSat) + ...
+            gasAttenuationSlantP676(satParameters.CarrierFrequency, elevV);
         if satChannelModel == "38.811"
             % SF + CL (§6.6.2), LOS (§6.6.1), K (§6.7.2).
-            [satPlRow(k), satIsLosMat(u,k)] = ntnLinkLoss38811(ntnTab, elevSat, satPathLoss, ...
-                satLosLatentMat(u,k), satSfLosLatentMat(u,k), satSfNlosLatentMat(u,k), ...
-                satKLatentMat(u,k), measNAvgSat(u), useSoftLos, softLosKSat);
+            [satPlMat(visIdx), satIsLosMat(visIdx)] = ntnLinkLoss38811(ntnTab, elevV, fsplGasV, ...
+                satLosLatentMat(visIdx), satSfLosLatentMat(visIdx), satSfNlosLatentMat(visIdx), ...
+                satKLatentMat(visIdx), measNAvgSat(visU), useSoftLos, softLosKSat);
         else
-            % Shadowed Rician με χρονική συσχέτιση της σκίασης.
-            if isfield(satParameters, 'ShadowingState') && ~isempty(satParameters.ShadowingState)
-                [b0, mNak, omega] = shadowedRicianStateParams(satParameters.ShadowingState);
-            else
-                elevClamped = min(max(elevSat, satFadeElevRangeDeg(1)), satFadeElevRangeDeg(2));
-                [b0, mNak, omega] = shadowedRicianElevParams(elevClamped);
+            % Shadowed Rician με χρονική συσχέτιση της σκίασης (ανάλυση ευαισθησίας).
+            for j = 1:numel(visIdx)
+                if isfield(satParameters, 'ShadowingState') && ~isempty(satParameters.ShadowingState)
+                    [b0, mNak, omega] = shadowedRicianStateParams(satParameters.ShadowingState);
+                else
+                    elevClamped = min(max(elevV(j), satFadeElevRangeDeg(1)), satFadeElevRangeDeg(2));
+                    [b0, mNak, omega] = shadowedRicianElevParams(elevClamped);
+                end
+                uShadow = 0.5*erfc(-satShadowLatentMat(visIdx(j))/sqrt(2));   % γκαουσιανή -> ομοιόμορφη
+                satPlMat(visIdx(j)) = fsplGasV(j) - ...
+                    shadowedRicianFadingDb(b0, mNak, omega, measNAvgSat(visU(j)), uShadow);
             end
-            uShadow = 0.5*erfc(-satShadowLatentMat(u,k)/sqrt(2));   % γκαουσιανή -> ομοιόμορφη
-            satPlRow(k) = satPathLoss - shadowedRicianFadingDb(b0, mNak, omega, measNAvgSat(u), uShadow);
         end
     end
 
     % Παρεμβολή μόνο από ορατές δέσμες της ίδιας ζώνης (TR 38.821 §6.1.1.1).
-    satRxLinW = 10.^(((satParameters.EIRP - 30) - satPlRow)/10);   % PL = Inf -> 0
-    for k = actSat
-        if ~isfinite(satPlRow(k))
-            continue;
-        end
-        coChannel = (satSubBand == satSubBand(k))';
-        coChannel(k) = false;
-        satSinrDbMat(u,k) = 10*log10(satRxLinW(k) / (noiseSatLinW + ...
-            sum(satRxLinW(coChannel) .* interfWSat(coChannel))));   % βάρος: φόρτος (Nasri & Altman, εξ. 1)
+    satRxLinW = 10.^(((satParameters.EIRP - 30) - satPlMat)/10);   % PL = Inf -> 0
+    for g = unique(satSubBand(A))'
+        kg  = A(satSubBand(A) == g);
+        rx  = satRxLinW(:, kg);
+        rxW = rx .* interfWSat(kg);   % βάρος: φόρτος (Nasri & Altman, εξ. 1)
+        sinrG = 10*log10(rx ./ (noiseSatLinW + (sum(rxW, 2) - rxW)));
         % Μέτρηση κινητικότητας: SSB όλων των δεσμών, φόρτος 100% (όπως στα κελιά).
-        satMeasDb = 10*log10(satRxLinW(k) / (noiseSatLinW + sum(satRxLinW(coChannel))));
-        filtSinrSatMat(u,k) = l3Filter(satMeasDb, prevFiltSat(u,k), l3Alpha);
+        measG = 10*log10(rx ./ (noiseSatLinW + (sum(rx, 2) - rx)));
+        filtG = l3Filter(measG, prevFiltSat(:, kg), l3Alpha);
+        fin   = isfinite(satPlMat(:, kg));
+        sinrOut = -inf(numUsers, numel(kg));  sinrOut(fin) = sinrG(fin);
+        filtOut = nan(numUsers, numel(kg));   filtOut(fin) = filtG(fin);
+        satSinrDbMat(:, kg)   = sinrOut;
+        filtSinrSatMat(:, kg) = filtOut;
     end
+end
 
-    % Καλύτερος δορυφόρος: ο ορατός με το μέγιστο SINR, αλλιώς με τη μέγιστη ανύψωση.
-    if any(isfinite(satPlRow))
-        [~, kBest] = max(satSinrDbMat(u,:));
-    else
-        [~, kBest] = max(satElevRow);
-        satUnavailReasonVec(u) = "NotVisible";
-    end
-    satSlantRangeVec(u) = satRangeRow(kBest);
-    satElevationVec(u)  = satElevRow(kBest);
-    satPathLossVec(u)   = satPlRow(kBest);
-    satSinrDbVec(u)     = satSinrDbMat(u,kBest);
-    if satUnavailReasonVec(u) == "" && satSinrDbVec(u) < minUsableSinrDb
-        satUnavailReasonVec(u) = "BelowSinrFloor";
-    end
+% Καλύτερος δορυφόρος: ο ορατός με το μέγιστο SINR, αλλιώς με τη μέγιστη ανύψωση.
+anyVisSat = any(isfinite(satPlMat), 2);
+[~, kBestSinr] = max(satSinrDbMat, [], 2);
+[~, kBestElev] = max(satElevMat, [], 2);
+kBest = kBestElev;  kBest(anyVisSat) = kBestSinr(anyVisSat);
+satUnavailReasonVec(~anyVisSat) = "NotVisible";
+kBestLin = sub2ind([numUsers, numSats], (1:numUsers)', kBest);
+satSlantRangeVec = satRangeMat(kBestLin);
+satElevationVec  = satElevMat(kBestLin);
+satPathLossVec   = satPlMat(kBestLin);
+satSinrDbVec     = satSinrDbMat(kBestLin);
+satUnavailReasonVec(satUnavailReasonVec == "" & satSinrDbVec < minUsableSinrDb) = "BelowSinrFloor";
 
-    if satSinrDbVec(u) > userBestSinr
-        userBestSinr       = satSinrDbVec(u);
-        userBestNode      = satNames(kBest);
-        userBestType      = "Satellite";
-        userBestDistance  = satRangeRow(kBest);
-        userBestPathLoss  = satPlRow(kBest);
-        userBestElevation = satElevRow(kBest);
-    end
+satBetter = satSinrDbVec > userBestSinr;
+userBestSinr(satBetter)      = satSinrDbVec(satBetter);
+userBestNode(satBetter)      = satNames(kBest(satBetter));
+userBestType(satBetter)      = "Satellite";
+userBestDistance(satBetter)  = satSlantRangeVec(satBetter);
+userBestPathLoss(satBetter)  = satPathLossVec(satBetter);
+userBestElevation(satBetter) = satElevationVec(satBetter);
 
+% Φόρτος κάθε κόμβου από την τελευταία αναφορά (0 αν δεν αναφέρθηκε) και ο
+% κόμβος του MN κάθε χρήστη στο προηγούμενο βήμα (0 = κανένας)· μία φορά ανά βήμα.
+allNodeNames = [cellNames; satNames];
+typeLabels   = ["Terrestrial"; "Satellite"];
+if hasPrevDecision
+    loadAll = zeros(numBs + numSats, 1);
+    [tfL, locL] = ismember(prevDecision.(polName).LoadNode, allNodeNames);
+    loadAll(locL(tfL)) = prevDecision.(polName).LoadRho(tfL);
+    [~, prevMnIdx] = ismember(prevDecision.(polName).Node, allNodeNames);
+end
+
+for u = 1:numUsers
     %% ===== Απόφαση MN και SN (A3, RLF) =====
     % Υποψήφιοι: τα κελιά εντός πεδίου ισχύος και οι ορατοί δορυφόροι.
-    nCand = 0;
-    nMax = numBs + numSats;
-    candNode = strings(nMax,1); candType = strings(nMax,1);
-    candSinr = -inf(nMax,1);    candDist = nan(nMax,1);
-    candSinrMeas = -inf(nMax,1);
-    candPl   = nan(nMax,1);     candElev = nan(nMax,1);
-    for b = 1:numBs
-        if isfinite(sinrDbMat(u,b))
-            nCand = nCand + 1;
-            candNode(nCand) = cellNames(b);
-            candType(nCand) = "Terrestrial";
-            candSinr(nCand) = sinrDbMat(u,b);
-            candSinrMeas(nCand) = filtSinrBsMat(u,b);
-            candDist(nCand) = cellRange3DMat(u,b);
-            candPl(nCand)   = cellPathLossMat(u,b);
-        end
-    end
-    for k = actSat
-        if isfinite(satSinrDbMat(u,k))
-            nCand = nCand + 1;
-            candNode(nCand) = satNames(k);
-            candType(nCand) = "Satellite";
-            candSinr(nCand) = satSinrDbMat(u,k);
-            candSinrMeas(nCand) = filtSinrSatMat(u,k);
-            candDist(nCand) = satRangeRow(k);
-            candPl(nCand)   = satPlRow(k);
-            candElev(nCand) = satElevRow(k);
-        end
-    end
-    candNode = candNode(1:nCand); candType = candType(1:nCand);
-    candSinr = candSinr(1:nCand); candDist = candDist(1:nCand);
-    candSinrMeas = candSinrMeas(1:nCand);
-    candPl   = candPl(1:nCand);   candElev = candElev(1:nCand);
+    vbU = isfinite(sinrDbMat(u,:));
+    vsU = isfinite(satSinrDbMat(u,:));
+    nB = nnz(vbU);  nS = nnz(vsU);
+    nCand = nB + nS;
+    candNode = [cellNames(vbU); satNames(vsU)];
+    candType = typeLabels(1 + [false(nB,1); true(nS,1)]);
+    candSinr = [sinrDbMat(u,vbU)'; satSinrDbMat(u,vsU)'];
+    candSinrMeas = [filtSinrBsMat(u,vbU)'; filtSinrSatMat(u,vsU)'];
+    candDist = [cellRange3DMat(u,vbU)'; satRangeMat(u,vsU)'];
+    candPl   = [cellPathLossMat(u,vbU)'; satPlMat(u,vsU)'];
+    candElev = [nan(nB,1); satElevMat(u,vsU)'];
 
     isTerr = (candType == "Terrestrial");
     isSat  = (candType == "Satellite");
@@ -727,8 +708,7 @@ for u = 1:numUsers
     % Φόρτος κάθε υποψηφίου από την τελευταία αναφορά (0 αν δεν αναφέρθηκε).
     candRho = zeros(nCand,1);
     if hasPrevDecision
-        [tfL, locL] = ismember(candNode, pd.LoadNode);
-        candRho(tfL) = pd.LoadRho(locL(tfL));
+        candRho = [loadAll(find(vbU)); loadAll(numBs + find(vsU))];
     end
     % MLB: offset κάθε υποψηφίου ως προς τον MN (0 για τον ίδιο τον MN).
     % Φόρτος χ = PRB σε χρήση / συνολικά PRB, στο [0,1] (Nasri & Altman §2.1·
@@ -736,7 +716,10 @@ for u = 1:numUsers
     % που χρειάζονται για τον στόχο, έως το σύνολο, άρα min(ρ, 1).
     candOffsetDb = zeros(nCand,1);
     if hasPrevDecision && pN ~= "" && pN ~= "None"
-        chiServ = min(sum(pd.LoadRho(pd.LoadNode == pN)), 1);
+        chiServ = 0;
+        if prevMnIdx(u) > 0
+            chiServ = min(loadAll(prevMnIdx(u)), 1);
+        end
         x = chiServ - min(candRho, 1);
         candOffsetDb = quantizeQOffsetDb(mlbMaxOffsetDb * x);
         candOffsetDb(candNode == pN) = 0;
@@ -822,10 +805,10 @@ for u = 1:numUsers
         % Εκτός κάλυψης: διαγνωστικά του καλύτερου υποψηφίου.
         bestNodeVec(u)         = "None";
         bestNodeTypeVec(u)     = "Outage";
-        bestDistanceVec(u)     = userBestDistance;
-        bestPathLossVec(u)     = userBestPathLoss;
-        bestSinrDbVec(u)       = userBestSinr;
-        bestElevationDegVec(u) = userBestElevation;
+        bestDistanceVec(u)     = userBestDistance(u);
+        bestPathLossVec(u)     = userBestPathLoss(u);
+        bestSinrDbVec(u)       = userBestSinr(u);
+        bestElevationDegVec(u) = userBestElevation(u);
     elseif ci > 0
         bestNodeVec(u)         = candNode(ci);
         bestNodeTypeVec(u)     = candType(ci);
@@ -966,7 +949,6 @@ newDecision.(polName).Queue   = queue;
 newDecision.(polName).DonePkt = donePkt;
 
 % Χρήση PRB ανά κόμβο στο βήμα (TS 38.314 §4.2.1.6: PRB σε χρήση / διαθέσιμα).
-allNodeNames = [cellNames; satNames];
 nodeUseAll = zeros(numel(allNodeNames), 1);
 [tfU, locU] = ismember(useNode, allNodeNames);
 nodeUseAll(locU(tfU)) = useVal(tfU);
@@ -1481,51 +1463,45 @@ s.ScgFailRate_perUserMin    = ho.ScgFail   * perUserMin;
 s.SnReleaseRate_perUserMin  = ho.SnRelease * perUserMin;
 end
 
-function [isLos, latent] = spatiallyConsistentLos(pLos, moveDistance, hasPrevState, prevLatent)
-% Χωρικά συνεπής LOS (TR 38.901 §7.6.3.3), συσχέτιση 50 m.
-dCorrLos = 50;
-if ~hasPrevState
-    latent = randn();
-else
-    r = exp(-moveDistance / dCorrLos);
-    latent = r*prevLatent + sqrt(1 - r^2)*randn();
-end
-u = 0.5*erfc(-latent/sqrt(2));   % γκαουσιανή -> ομοιόμορφη στο (0,1)
-isLos = u < pLos;
-end
-
 function rho = shadowFadingCorrelation(moveDistance, scenario, isLos)
-% Αυτοσυσχέτιση σκίασης exp(-Δd/d_corr) (TR 38.901 εξ. 7.4-5, Πίν. 7.5-6).
+% Αυτοσυσχέτιση σκίασης exp(-Δd/d_corr) (TR 38.901 εξ. 7.4-5, Πίν. 7.5-6)·
+% ανά στοιχείο (moveDistance και isLos πίνακες συμβατών διαστάσεων).
 switch scenario
     case 'UMi'
         dCorr = 10*isLos + 13*~isLos;
     otherwise
         dCorr = 37*isLos + 50*~isLos;
 end
-rho = exp(-moveDistance / dCorr);
+rho = exp(-moveDistance ./ dCorr);
 end
 
 function fadeDb = smallScaleFadingDb(isLos, KdB, nAvg)
-% Γρήγορες διαλείψεις σε dB (Rayleigh/Rician), μέσος όρος nAvg δειγμάτων.
-if nargin < 3 || isempty(nAvg)
-    nAvg = 1;
-end
-if ~isLos
-    if nAvg == 1
-        fadeDb = 10*log10(-log(rand()));
-        return;
-    end
-    powLin = mean(-log(rand(1,nAvg)));
+% Γρήγορες διαλείψεις σε dB ανά ζεύξη: Rician με παράγοντα K (dB) σε LOS,
+% Rayleigh σε NLOS, μέσος όρος nAvg ανεξάρτητων δειγμάτων ισχύος (E[|h|^2] = 1).
+% isLos, nAvg: μία τιμή ανά ζεύξη· KdB: βαθμωτό ή μία τιμή ανά ζεύξη (μόνο LOS).
+% Επιστρέφει στήλη.
+isLos = isLos(:);
+nAvg  = nAvg(:);
+n = numel(isLos);
+if isscalar(KdB)
+    KdB = repmat(KdB, n, 1);
 else
-    Klin  = 10^(KdB/10);
-    s     = sqrt(Klin/(Klin+1));       % πλάτος LOS συνιστώσας
-    sigma = sqrt(1/(2*(Klin+1)));      % τυπ. απόκλιση ανά διάσταση scatter
-    h     = (s + sigma*randn(1,nAvg)) + 1i*(sigma*randn(1,nAvg));
-    if nAvg == 1
-        fadeDb = 20*log10(abs(h));     % s^2 + 2*sigma^2 = 1
-        return;
+    KdB = KdB(:);
+end
+powLin = nan(n, 1);
+for m = unique(nAvg)'
+    iN = find(~isLos & nAvg == m);
+    if ~isempty(iN)
+        powLin(iN) = sum(-log(rand(numel(iN), m)), 2) / m;   % |h|^2 ~ Exp(1)
     end
-    powLin = mean(abs(h).^2);
+    iL = find(isLos & nAvg == m);
+    if ~isempty(iL)
+        Klin  = 10.^(KdB(iL)/10);
+        s     = sqrt(Klin./(Klin+1));       % πλάτος LOS συνιστώσας
+        sigma = sqrt(1./(2*(Klin+1)));      % τυπ. απόκλιση ανά διάσταση scatter
+        h     = (s + sigma.*randn(numel(iL), m)) + 1i*(sigma.*randn(numel(iL), m));
+        powLin(iL) = sum(abs(h).^2, 2) / m; % s^2 + 2*sigma^2 = 1
+    end
 end
 fadeDb = 10*log10(powLin);
 end
@@ -1538,14 +1514,13 @@ isValid = d2D  >= 10   & d2D  <= 5000 & ...
 end
 
 function z = arLatent(zPrev, moveM, dCorrM)
-% Κρυφή N(0,1) με αυτοσυσχέτιση exp(-Δd/d_corr) (TR 38.901 εξ. 7.4-5)·
-% χωρίς προηγούμενη τιμή (NaN): ανεξάρτητο δείγμα.
-if isfinite(zPrev)
-    r = exp(-moveM / dCorrM);
-    z = r*zPrev + sqrt(1 - r^2)*randn();
-else
-    z = randn();
-end
+% Κρυφές N(0,1) με αυτοσυσχέτιση exp(-Δd/d_corr) (TR 38.901 εξ. 7.4-5)·
+% χωρίς προηγούμενη τιμή (NaN): ανεξάρτητο δείγμα. zPrev: χρήστες x ζεύξεις,
+% moveM: μετακίνηση ανά χρήστη (στήλη).
+z   = randn(size(zPrev));
+r   = exp(-moveM ./ dCorrM) .* ones(size(zPrev));
+has = isfinite(zPrev);
+z(has) = r(has).*zPrev(has) + sqrt(1 - r(has).^2).*z(has);
 end
 
 function T = ntnChannelTables38811(scenario, fcHz)
@@ -1609,21 +1584,24 @@ function [plDb, isLos] = ntnLinkLoss38811(T, elevDeg, fsplGasDb, zLos, zSfLos, z
 %   γρήγορες διαλείψεις: Rician με K ~ N(μ_K, σ_K) dB σε LOS, Rayleigh σε NLOS
 %   (§6.7.2), μέσος όρος nAvg δειγμάτων.
 % Τιμές της πλησιέστερης γωνίας αναφοράς (§6.6.1, §6.6.2).
-% Κρυφές μεταβλητές z ~ N(0,1): η κατάσταση LOS όπως στη spatiallyConsistentLos.
-i = min(max(round(elevDeg/10), 1), numel(T.ElevRefDeg));
-pLos  = T.PLos(i);
-isLos = 0.5*erfc(-zLos/sqrt(2)) < pLos;
-kDb   = T.KMuDb(i) + T.KSdDb(i)*zK;
-plL = fsplGasDb + T.SfLosDb(i)*zSfLos - smallScaleFadingDb(true, kDb, nAvg);
-plN = fsplGasDb + T.ClNlosDb(i) + T.SfNlosDb(i)*zSfNlos - smallScaleFadingDb(false, [], nAvg);
+% Κρυφές μεταβλητές z ~ N(0,1): η κατάσταση LOS όπως στο επίγειο σκέλος.
+% Όλα τα ορίσματα ανά ζεύξη (στήλες, ίδιο πλήθος)· επιστρέφει στήλες.
+col = @(v) reshape(v, [], 1);
+i = min(max(round(col(elevDeg)/10), 1), numel(T.ElevRefDeg));
+n = numel(i);
+pLos  = col(T.PLos(i));
+isLos = 0.5*erfc(-col(zLos)/sqrt(2)) < pLos;
+kDb   = col(T.KMuDb(i)) + col(T.KSdDb(i)).*col(zK);
+plL = col(fsplGasDb) + col(T.SfLosDb(i)).*col(zSfLos) - smallScaleFadingDb(true(n,1), kDb, nAvg);
+plN = col(fsplGasDb) + col(T.ClNlosDb(i)) + col(T.SfNlosDb(i)).*col(zSfNlos) ...
+    - smallScaleFadingDb(false(n,1), 0, nAvg);
 if useSoftLos
     % Soft LOS (TR 38.901 §7.6.3.3, εξ. 7.6-18/19), όπως στο επίγειο σκέλος.
-    losSoft = 0.5 + atan(softLosK*(-zLos + sqrt(2)*erfinv(2*pLos - 1)))/pi;
-    plDb = -10*log10(losSoft*10^(-plL/10) + (1 - losSoft)*10^(-plN/10));
-elseif isLos
-    plDb = plL;
+    losSoft = 0.5 + atan(softLosK*(-col(zLos) + sqrt(2)*erfinv(2*pLos - 1)))/pi;
+    plDb = -10*log10(losSoft.*10.^(-plL/10) + (1 - losSoft).*10.^(-plN/10));
 else
     plDb = plN;
+    plDb(isLos) = plL(isLos);
 end
 end
 
@@ -1672,11 +1650,10 @@ end
 
 function f = l3Filter(mNow, fPrev, alpha)
 % Φίλτρο L3 (TS 38.331 §5.5.3.2): F_n = (1 - a)*F_{n-1} + a*M_n, σε dB· F_0 = M_1.
-if ~isfinite(fPrev)
-    f = mNow;
-else
-    f = (1 - alpha)*fPrev + alpha*mNow;
-end
+% Ανά στοιχείο (mNow, fPrev ίδιων διαστάσεων).
+f   = mNow;
+has = isfinite(fPrev);
+f(has) = (1 - alpha)*fPrev(has) + alpha*mNow(has);
 end
 
 function v = measParam(p, name, dflt)
@@ -1735,7 +1712,7 @@ function pla_dB = gasAttenuationSlantP676(freqHz, elevDeg)
 % Απόσβεση αερίων (TR 38.811 εξ. 6.6-8· ITU-R P.676, P.835).
 persistent cacheFreqHz cacheAzenith
 if ~isempty(cacheFreqHz) && cacheFreqHz == freqHz
-    pla_dB = cacheAzenith / sind(elevDeg);
+    pla_dB = cacheAzenith ./ sind(elevDeg);
     return;
 end
 TcRef    = 15;        % °C (= 288.15 K)
@@ -1755,7 +1732,7 @@ gammaWet = gammaTot - gammaDry;
 Azenith = gammaDry*ho + gammaWet*hw;   % dB
 cacheFreqHz  = freqHz;
 cacheAzenith = Azenith;
-pla_dB  = Azenith / sind(elevDeg);     % dB
+pla_dB  = Azenith ./ sind(elevDeg);    % dB
 end
 
 function [ho, hw] = equivalentHeightsP676(freqGHz, T_K, p_hPa, rho)
