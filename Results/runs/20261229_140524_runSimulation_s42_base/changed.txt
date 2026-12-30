@@ -1,0 +1,12 @@
+Compared with 20261229_140438_runSimulation_s1_train
+
+  ~ datasetBytes : 2.2655136e+08  ->  2.263632e+08
+  ~ datasetPath : /home/georgez/Desktop/Thesis/runs/2026-12-29_s1_train/Dataset/dataset.csv  ->  /home/georgez/Desktop/Thesis/runs/2026-12-29_s42_base/Dataset/dataset.csv
+  ~ datasetSha256 : d5b63703bab2ea5c5d5c515f8669f7c79209a49299b790cd652ed2d8ed571249  ->  c5b08a53348da8e56786e96282136f95525eee877f06604aa51312fd234bd7eb
+  ~ handoverEvents : 186564  ->  185414
+  ~ handoverEventsPath : /home/georgez/Desktop/Thesis/runs/2026-12-29_s1_train/Dataset/handover_events.mat  ->  /home/georgez/Desktop/Thesis/runs/2026-12-29_s42_base/Dataset/handover_events.mat
+  ~ handoverEventsSha256 : ff1722dcebce54db3e0ad6422b8bf17621ab7a428eb905e3d13301251c75dff4  ->  58c3871e9951d1331a224c25b13c4ce6c2f44d85acaf66ce47da19b1b7fddc38
+  ~ handoverProbes : 544428  ->  541095
+  ~ handoverProbesPath : /home/georgez/Desktop/Thesis/runs/2026-12-29_s1_train/Dataset/handover_probes.mat  ->  /home/georgez/Desktop/Thesis/runs/2026-12-29_s42_base/Dataset/handover_probes.mat
+  ~ handoverProbesSha256 : 7c04be879eb9163867dec0487a7ecf03fa4d5605d1be37443ebf5ac6db111558  ->  b61f36ce1ce363d4bd9adc343f62b2e24dfe94c69013912ddda56f9d91580f69
+  ~ rngSeed : 1  ->  42

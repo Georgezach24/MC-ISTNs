@@ -140,6 +140,12 @@ rlfP = struct('QoutDb', -8, 'QinDb', -6, 'T310Ms', 1000, 'N310', 1, 'N311', 1);
 if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'Rlf')
     rlfP = simParameters.Mobility.Rlf;
 end
+% Παράθυρα RLM: μέσος όρος του SINR σε 200 ms για το Qout και 100 ms για το Qin
+% (TR 36.839 §5.2.1.3· TS 36.133 §7.6.2.1), σε βήματα· μέσος όρος σε dB όπως
+% στο ns-3 5G-LENA (NrUePhy::RlfDetection).
+nRlmOut = max(1, round(200 / (dtSecHys*1000)));
+nRlmIn  = max(1, round(100 / (dtSecHys*1000)));
+nRlmBuf = max(nRlmOut, nRlmIn) - 1;   % προηγούμενα βήματα που κρατιούνται
 mob = struct('MinUsableDb', minUsableSinrDb, 'HysDb', hysDb, 'NTtt', nTtt, ...
     'QoutDb', rlfP.QoutDb, 'QinDb', rlfP.QinDb, 'N310', rlfP.N310, 'N311', rlfP.N311, ...
     'NT310', max(1, ceil(rlfP.T310Ms / (dtSecHys*1000))), 'NReport', 0);
@@ -159,9 +165,13 @@ if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'SnAddL
 end
 
 %% ------------------ Απόφαση handover με ML ------------------
-% Μετά την αναφορά A3 (TS 38.300 §9.2.3.2.1· TR 37.817 §5.3): αν P(ping-pong)
-% > κατώφλι, αναμονή για την επόμενη αναφορά (reportInterval).
-% Mobility.MlGate: Model, Threshold, FeatIdx, ReportSteps (κενό = χωρίς *ML).
+% Σημεία απόφασης: όσο τρέχει το TTT (κατάσταση 2, TR 36.839 §5.2.1.3), στην
+% είσοδο του A3 και ανά reportInterval (TS 38.331 ReportConfigNR). Ο σταθμός
+% μαθαίνει τη μέτρηση από δεύτερη αναφορά A3 με TTT 0 ms (TS 38.331).
+% Με μοντέλο: αν P(αποτυχία αν περιμένει το TTT) > κατώφλι, εντολή HO τώρα
+% (handover execution timing, TR 37.817 §5.3.2.5· Too Late HO, §5.3.1).
+% Mobility.MlGate: Model, Threshold, StatIdx (κενό = χωρίς ML).
+% Mobility.ProbeSteps: reportInterval σε βήματα (και χωρίς ML, για τα δεδομένα).
 mlGate = [];
 if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'MlGate')
     mlGate = simParameters.Mobility.MlGate;
@@ -170,9 +180,11 @@ hasMl = ~isempty(mlGate);
 % Ιστορικό της φιλτραρισμένης μέτρησης (t, t-1 s, t-2 s) για τα χαρακτηριστικά.
 histW   = 2*round(1/dtSecHys) + 1;
 histLag = (histW - 1)/2;
-if hasMl
-    mob.NReport = mlGate.ReportSteps;
+probeSteps = max(1, ceil(240 / (dtSecHys*1000)));   % reportInterval ms240
+if isfield(simParameters, 'Mobility') && isfield(simParameters.Mobility, 'ProbeSteps')
+    probeSteps = simParameters.Mobility.ProbeSteps;
 end
+mob.NReport = probeSteps;
 
 %% ------------------ Μέτρηση: μέση τιμή και φίλτρο L3 ------------------
 % Φίλτρο L3 (TS 38.331 §5.5.3.2) σε μέση τιμή 200 ms (TS 38.133 Πίν. 9.2.5.2-1).
@@ -197,10 +209,13 @@ polName = 'MultiConn';
 nGateFeat           = numel(handoverFeatures()) + 4*(2*round(1/dtSecHys) + 1);
 % Κατάσταση απόφασης ανά χρήστη:
 %   Node/Pending/Count   MN (PCell), υποψήφιος του A3, βήματα επιβεβαίωσης
-%   Wait                 βήματα ως την επόμενη αναφορά μετά από αναμονή (ML)
+%   Wait                 1 μετά από αποτυχία HO με τον T310 να τρέχει: καμία νέα
+%                        προσπάθεια ως τη λήξη ή τη διακοπή του T310 (TR 36.839 §5.4.1)
 %   Prev/Stay            κόμβος πριν το τελευταίο HO και βήματα παραμονής (ping-pong)
 %   Cause                πώς άλλαξε ο κόμβος ("HO", "RLF", "HOF", "")
 %   Attempt              στόχος της εντολής HO του βήματος
+%   Probe                στόχος του σημείου απόφασης του βήματος (κατάσταση 2)
+%   HoFail               αποτυχία HO στο βήμα (TR 36.839 Ορ. 3)
 %   Oos/Is/T310          μετρητές N310/N311 και βήματα του T310 (-1 = σταματημένος)
 %   LoadNode/LoadRho     φόρτος ανά κόμβο (αναφορά φόρτου, TS 38.423 §9.1.3.18):
 %                        FTP 3: χρήση PRB στο [0,1]· full buffer: εικονικός φόρτος
@@ -216,6 +231,7 @@ newDecision.(polName) = struct('Node', strings(numUsers,1), ...
     'Pending', strings(numUsers,1), 'Count', zeros(numUsers,1), 'Wait', zeros(numUsers,1), ...
     'Prev', strings(numUsers,1), 'Stay', zeros(numUsers,1), ...
     'Cause', strings(numUsers,1), 'Attempt', strings(numUsers,1), ...
+    'Probe', strings(numUsers,1), 'HoFail', false(numUsers,1), ...
     'Oos', zeros(numUsers,1), 'Is', zeros(numUsers,1), 'T310', -ones(numUsers,1), ...
     'LoadNode', strings(0,1), 'LoadRho', zeros(0,1), 'LoadAge', 0, ...
     'SnNode', strings(numUsers,1), 'SnPending', strings(numUsers,1), ...
@@ -239,10 +255,10 @@ end
 interfWBs  = interfW(1:numBs)';
 interfWSat = interfW(numBs+1:end)';
 
-% Μετρητές: HO, ping-pong, RLF, HOF, αναμονές ML (TR 36.839), διαδικασίες SN (TS 37.340).
+% Μετρητές: HO, ping-pong, RLF, HOF (TR 36.839), HO νωρίτερα από το ML, διαδικασίες SN (TS 37.340).
 hoCount = struct();
 hoCount.(polName) = struct('TerrTerr', 0, 'TerrSat', 0, 'SatSat', 0, 'PingPong', 0, ...
-    'RlfTerr', 0, 'RlfSat', 0, 'HoFail', 0, 'Held', 0, ...
+    'RlfTerr', 0, 'RlfSat', 0, 'HoFail', 0, 'Early', 0, ...
     'SnAdd', 0, 'SnChange', 0, 'ScgFail', 0, 'SnRelease', 0);
 bestDistanceVec     = nan(numUsers,1);
 bestPathLossVec     = nan(numUsers,1);
@@ -324,6 +340,18 @@ else
 end
 filtSinrBsMat  = nan(numUsers, numBs);
 filtSinrSatMat = nan(numUsers, numSats);
+
+% SINR των προηγούμενων βημάτων για τα παράθυρα RLM (NaN = καμία τιμή),
+% [παλαιότερο ... πιο πρόσφατο] x χρήστες x κόμβοι.
+if hasPrevState && isfield(prevChannelState, 'RlmSinrBs_dB') && ...
+        isequal(size(prevChannelState.RlmSinrBs_dB, [1 2 3]), [nRlmBuf, numUsers, numBs]) && ...
+        isequal(size(prevChannelState.RlmSinrSat_dB, [1 2 3]), [nRlmBuf, numUsers, numSats])
+    rlmBufBs  = prevChannelState.RlmSinrBs_dB;
+    rlmBufSat = prevChannelState.RlmSinrSat_dB;
+else
+    rlmBufBs  = nan(nRlmBuf, numUsers, numBs);
+    rlmBufSat = nan(nRlmBuf, numUsers, numSats);
+end
 
 % Ιστορικό μετρήσεων (μόνο *ML).
 if hasMl
@@ -688,6 +716,10 @@ for u = 1:numUsers
     candDist = [cellRange3DMat(u,vbU)'; satRangeMat(u,vsU)'];
     candPl   = [cellPathLossMat(u,vbU)'; satPlMat(u,vsU)'];
     candElev = [nan(nB,1); satElevMat(u,vsU)'];
+    % SINR των παραθύρων RLM ανά υποψήφιο (Qout: 200 ms, Qin: 100 ms).
+    candHist = [reshape(rlmBufBs(:,u,vbU), nRlmBuf, nB), reshape(rlmBufSat(:,u,vsU), nRlmBuf, nS)];
+    candRlm  = struct('Out', rlmWindowDb(candHist, candSinr, nRlmOut), ...
+                      'In',  rlmWindowDb(candHist, candSinr, nRlmIn));
 
     isTerr = (candType == "Terrestrial");
     isSat  = (candType == "Satellite");
@@ -738,7 +770,7 @@ for u = 1:numUsers
     end
 
     [ci, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, ...
-        st, mob, gateCtx, candOffsetDb);
+        st, mob, gateCtx, candOffsetDb, candRlm);
 
     % ci = 0: εκτός κάλυψης ή εξυπηρετών χωρίς SINR (T310).
     selNode = st.Node;
@@ -763,10 +795,12 @@ for u = 1:numUsers
     newDecision.(polName).T310(u)    = st.T310;
     newDecision.(polName).Cause(u)   = ev.Cause;
     newDecision.(polName).Attempt(u) = ev.Target;
+    newDecision.(polName).Probe(u)   = ev.Probe;
+    newDecision.(polName).HoFail(u)  = ev.HoFail;
     if ~isempty(ev.GateFeat)
         newDecision.(polName).GateFeat(u,:) = ev.GateFeat;
     end
-    hoCount.(polName).Held = hoCount.(polName).Held + ev.Held;
+    hoCount.(polName).Early = hoCount.(polName).Early + ev.Early;
     if ev.Rlf
         if startsWith(pN, "SAT")
             hoCount.(polName).RlfSat = hoCount.(polName).RlfSat + 1;
@@ -859,7 +893,7 @@ for u = 1:numUsers
         % A3 με τις ίδιες τιμές (SpCell = PCell ή PSCell, TS 38.331 §5.5.4.4)·
         % αποτυχία SCG: RLF του PSCell (TS 38.331 §5.3.10).
         [ciS, stS, evS] = mobilityStep(candNode, candSinr, candSinrMeas, snMask, ...
-            stS, mob, []);
+            stS, mob, [], [], candRlm);
         hoCount.(polName).SnChange = hoCount.(polName).SnChange + (evS.Cause == "HO");
         hoCount.(polName).ScgFail  = hoCount.(polName).ScgFail + evS.Rlf;
         hoCount.(polName).SnAdd    = hoCount.(polName).SnAdd + ...
@@ -1021,6 +1055,13 @@ newChannelState.SfNlos_dB       = sfNlosMat;
 newChannelState.LosSoft         = losSoftMat;
 newChannelState.FiltSinrBs_dB   = filtSinrBsMat;
 newChannelState.FiltSinrSat_dB  = filtSinrSatMat;
+% Παράθυρα RLM: το SINR αυτού του βήματος μπαίνει ως το πιο πρόσφατο.
+if nRlmBuf > 0
+    rlmBufBs  = cat(1, rlmBufBs(2:end,:,:),  reshape(sinrDbMat,    [1 numUsers numBs]));
+    rlmBufSat = cat(1, rlmBufSat(2:end,:,:), reshape(satSinrDbMat, [1 numUsers numSats]));
+end
+newChannelState.RlmSinrBs_dB  = rlmBufBs;
+newChannelState.RlmSinrSat_dB = rlmBufSat;
 if hasMl
     slot = mod(histStep - 1, histW) + 1;
     histBs(slot,:,:)  = filtSinrBsMat;
@@ -1037,16 +1078,21 @@ newChannelState.BsDist_m        = cellRange3DMat;
 
 end
 
-function [chosenIdx, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, st, P, gateCtx, candOffsetDb)
+function [chosenIdx, st, ev] = mobilityStep(candNode, candSinr, candSinrMeas, keepMask, st, P, gateCtx, candOffsetDb, candRlm)
 % Ένα βήμα κινητικότητας (χρήστης, MN ή SN): RLF (TS 38.331 §5.3.10), A3
 % (§5.5.4.4), αποτυχία HO (TR 36.839 Ορ. 3), επανεγκατάσταση (§5.3.7), ML.
 % candSinr: πραγματικό SINR· candSinrMeas: φιλτραρισμένο (A3).
 % candOffsetDb: Ocn κάθε υποψηφίου (MLB)· χωρίς όρισμα 0.
+% candRlm: SINR των παραθύρων RLM (.Out 200 ms, .In 100 ms, TR 36.839 §5.2.1.3)·
+% χωρίς όρισμα το SINR του βήματος.
 if nargin < 8 || isempty(candOffsetDb)
     candOffsetDb = zeros(size(candSinrMeas));
 end
-ev = struct('Cause', "", 'Rlf', false, 'HoFail', false, 'Held', false, 'GateFeat', [], ...
-    'Target', "");
+if nargin < 9 || isempty(candRlm)
+    candRlm = struct('Out', candSinr, 'In', candSinr);
+end
+ev = struct('Cause', "", 'Rlf', false, 'HoFail', false, 'Early', false, 'GateFeat', [], ...
+    'Target', "", 'Probe', "");
 valid = keepMask & isfinite(candSinrMeas);
 pN = st.Node;
 
@@ -1058,14 +1104,15 @@ end
 iPrev = find(candNode == pN & valid, 1);
 if isempty(iPrev)
     iPrev = 0;
-    sServ = -Inf;   % η ζεύξη δεν μετριέται: out-of-sync
+    sOut = -Inf;  sIn = -Inf;   % η ζεύξη δεν μετριέται: out-of-sync
 else
-    sServ = candSinr(iPrev);
+    sOut = candRlm.Out(iPrev);  % μέσος όρος 200 ms
+    sIn  = candRlm.In(iPrev);   % μέσος όρος 100 ms
 end
 
 % ---- RLM ----
 if st.T310 < 0
-    if sServ < P.QoutDb
+    if sOut < P.QoutDb
         st.Oos = st.Oos + 1;
     else
         st.Oos = 0;
@@ -1075,13 +1122,14 @@ if st.T310 < 0
     end
 else
     st.T310 = st.T310 + 1;
-    if sServ > P.QinDb
+    if sIn > P.QinDb
         st.Is = st.Is + 1;
     else
         st.Is = 0;
     end
     if st.Is >= P.N311
         st.T310 = -1; st.Is = 0;
+        st.Wait = 0;   % πίσω στην κατάσταση 1 (TR 36.839 §5.4.1)
     elseif st.T310 >= P.NT310
         ev.Rlf = true;
         ev.HoFail = st.Count > 0;    % RLF στην κατάσταση 2
@@ -1093,6 +1141,12 @@ end
 
 % ---- A3 ----
 chosenIdx = iPrev;
+if st.Wait > 0
+    % Μετά από αποτυχία HO με τον T310 να τρέχει: ο χρήστης μένει στον κόμβο ως
+    % τη λήξη του T310 (RLF) ή την επιστροφή στην κατάσταση 1 (TR 36.839 §5.4.1).
+    st.Pending = ""; st.Count = 0;
+    return;
+end
 masked = candSinrMeas + candOffsetDb;   % Mn + Ocn (TS 38.331 §5.5.4.4)
 masked(~valid) = -Inf;
 if iPrev > 0
@@ -1109,28 +1163,29 @@ end
 if mBest - P.HysDb > mServ
     if st.Pending == candNode(iBest)
         st.Count = st.Count + 1;
-        st.Wait  = max(st.Wait - 1, 0);
     else
         st.Pending = candNode(iBest);
         st.Count = 1;
-        st.Wait  = 0;
     end
 else
     st.Pending = ""; st.Count = 0; st.Wait = 0;   % η συνθήκη έπαψε να ισχύει
     return;
 end
-if st.Count < P.NTtt || st.Wait > 0
-    return;
-end
-
-% ---- Απόφαση του σταθμού ----
-if ~isempty(gateCtx)
-    [holdHo, ev.GateFeat] = mlGateDecision(gateCtx, candNode, iBest, pN);
-    if holdHo
-        ev.Held = true;
-        st.Wait = P.NReport;
+if st.Count < P.NTtt
+    % ---- Κατάσταση 2: σημείο απόφασης (είσοδος A3, μετά ανά reportInterval) ----
+    if mod(st.Count - 1, P.NReport) ~= 0
         return;
     end
+    ev.Probe = candNode(iBest);
+    if isempty(gateCtx)
+        return;
+    end
+    % Με ML: αν προβλέπεται αποτυχία με αναμονή του TTT, εντολή HO τώρα.
+    [early, ev.GateFeat] = mlGateDecision(gateCtx, candNode, iBest, pN);
+    if ~early
+        return;
+    end
+    ev.Early = true;
 end
 
 % ---- Εντολή handover ----
@@ -1138,10 +1193,12 @@ ev.Target = candNode(iBest);
 st.Pending = ""; st.Count = 0; st.Wait = 0;
 if st.T310 >= 0
     ev.HoFail = true;   % κριτήριο 1: ο T310 τρέχει, ο χρήστης μένει
+    st.Wait = 1;        % ως τη λήξη ή τη διακοπή του T310 (TR 36.839 §5.4.1)
     return;
 end
-if candSinr(iBest) < P.QoutDb
-    ev.HoFail = true;   % κατάσταση 3: ο στόχος δεν είναι προσβάσιμος
+if candRlm.Out(iBest) < P.QoutDb
+    % κατάσταση 3: ο στόχος δεν είναι προσβάσιμος (μέσος όρος όπως για τον T310)
+    ev.HoFail = true;
     ev.Cause = "HOF";
     [chosenIdx, st] = cellSelection(candNode, candSinr, candSinrMeas, valid, P, st);
     return;
@@ -1167,8 +1224,9 @@ m(~usable) = -Inf;
 st.Node = candNode(chosenIdx);
 end
 
-function [holdHo, feat] = mlGateDecision(g, candNode, iBest, servNode)
-% Απόφαση σταθμού: P(ping-pong) από το μοντέλο, αναμονή αν > κατώφλι.
+function [early, feat] = mlGateDecision(g, candNode, iBest, servNode)
+% Απόφαση σταθμού στην κατάσταση 2: P(αποτυχία HO αν περιμένει το TTT) από το
+% μοντέλο (TR 36.839 Ορ. 3)· εντολή HO τώρα αν > κατώφλι.
 tgtNode = candNode(iBest);
 [satF, idxF] = gateNodeIndex(servNode);
 [satT, idxT] = gateNodeIndex(tgtNode);
@@ -1191,12 +1249,8 @@ for k = 1:g.W
                 gateElev(g, satF, idxF, lag), gateElev(g, satT, idxT, lag)];
 end
 feat = [feat, reshape(seq, 1, [])];
-if strcmp(g.Gate.Type, 'lstm')
-    p = handoverLstmPredict(g.Gate.Model, seq, x(g.Gate.StatIdx));
-else
-    p = handoverGatePredict(g.Gate.Model, x(g.Gate.FeatIdx));
-end
-holdHo = p > g.Gate.Threshold;
+p = handoverLstmPredict(g.Gate.Model, seq, x(g.Gate.StatIdx));
+early = p > g.Gate.Threshold;
 end
 
 function v = gateElev(g, isSat, idx, lag)
@@ -1454,7 +1508,7 @@ s.RlfRate_perUserMin        = (ho.RlfTerr + ho.RlfSat) * perUserMin;
 s.RlfRateTerr_perUserMin    = ho.RlfTerr * perUserMin;
 s.RlfRateSat_perUserMin     = ho.RlfSat  * perUserMin;
 s.HoFailRate_perUserMin     = ho.HoFail  * perUserMin;
-s.HoHeldRate_perUserMin     = ho.Held    * perUserMin;   % αναμονές του μοντέλου (*ML)
+s.HoEarlyRate_perUserMin    = ho.Early   * perUserMin;   % HO νωρίτερα από το μοντέλο (ML)
 % Πολυσυνδεσιμότητα (MultiConn*, TS 37.340): χρήστες με SN και διαδικασίες του SN.
 s.FracMultiConn             = networkEnergy.MultiConnUsers / numUsers;
 s.SnAddRate_perUserMin      = ho.SnAdd     * perUserMin;
@@ -1654,6 +1708,20 @@ function f = l3Filter(mNow, fPrev, alpha)
 f   = mNow;
 has = isfinite(fPrev);
 f(has) = (1 - alpha)*fPrev(has) + alpha*mNow(has);
+end
+
+function w = rlmWindowDb(hist, cur, n)
+% SINR του παραθύρου RLM (TR 36.839 §5.2.1.3): μέσος όρος σε dB των n τελευταίων
+% βημάτων, μαζί με το τρέχον (cur, στήλη). hist: [παλαιότερο ... πιο πρόσφατο] x
+% υποψήφιοι· τα βήματα χωρίς τιμή παραλείπονται. Χωρίς τρέχουσα τιμή: cur.
+w = cur;
+if n <= 1 || isempty(hist)
+    return;
+end
+past = hist(end-n+2:end, :);
+past(~isfinite(past)) = NaN;
+ok = isfinite(cur);
+w(ok) = mean([past(:, ok); cur(ok)'], 1, 'omitnan')';
 end
 
 function v = measParam(p, name, dflt)

@@ -1,23 +1,26 @@
 """
 Model/train_handover_lstm.py
 
-Προβλέπει αν μια εντολή handover θα καταλήξει σε Short ToS από την ακολουθία των
-μετρήσεων πριν από την απόφαση (LSTM, Hochreiter & Schmidhuber 1997). Αν ναι, ο
-σταθμός περιμένει την επόμενη αναφορά A3 (TS 38.300 §9.2.3.2.1· TR 37.817 §5.3).
+Σε κάθε σημείο απόφασης της κατάστασης 2 (η συνθήκη A3 ισχύει, το TTT τρέχει,
+TR 36.839 §5.2.1.3) προβλέπει αν η προσπάθεια handover θα αποτύχει αν ο σταθμός
+περιμένει το TTT (LSTM, Hochreiter & Schmidhuber 1997). Αν ναι, ο σταθμός δίνει
+την εντολή HO τώρα (handover execution timing, TR 37.817 §5.3.2.5· Too Late
+Handover, §5.3.1· πρόβλεψη αποτυχίας HO με ML: Manalastas et al., CCNC 2023).
 
-Ετικέτα (μόνο για την εκπαίδευση): Short ToS, δηλαδή παραμονή στον ToNode μικρότερη
-από MTS = 1 s που λήγει με επόμενο επιτυχές HO, προς οποιονδήποτε κόμβο (TR 36.839
-§5.4.3 Ορισμός 9, §5.2.2: "un-necessary handover"). Σε λειτουργία το μοντέλο βλέπει μόνο ό,τι γνωρίζει ο gNB τη
-στιγμή της απόφασης: την ακολουθία των φιλτραρισμένων μετρήσεων των 2 s πριν
-(Aggarwal et al.) και τα στατικά χαρακτηριστικά του handover.
+Ετικέτα (μόνο για την εκπαίδευση): αποτυχία HO κατά TR 36.839 Ορισμός 3, δηλαδή
+RLF στην κατάσταση 2, εντολή HO με τον T310 να τρέχει, ή στόχος κάτω από Qout
+(Outcome "FAIL_*" του handover_probes.mat). Αρνητικά: επιτυχές HO ή ακύρωση της
+συνθήκης A3. Σε λειτουργία το μοντέλο βλέπει μόνο ό,τι γνωρίζει ο gNB τη στιγμή
+της απόφασης: την ακολουθία των φιλτραρισμένων μετρήσεων των 2 s πριν
+(Aggarwal et al.) και τα στατικά χαρακτηριστικά.
 
-Δεδομένα: handover_events.mat μιας συνεχούς εκτέλεσης χωρίς μοντέλο (σπόρος ≠ 42),
-διαμόρφωση MultiConn (handovers του MN). Διαχωρισμός ανά χρήστη (GroupKFold).
+Δεδομένα: handover_probes.mat μιας συνεχούς εκτέλεσης χωρίς μοντέλο (σπόρος ≠ 42),
+διαμόρφωση MultiConn (σημεία απόφασης του MN). Διαχωρισμός ανά χρήστη (GroupKFold).
 Κατώφλι: μέγιστο F1 στις out-of-fold προβλέψεις (Lipton, Elkan & Narayanaswamy 2014).
 Έξοδοι: Model/results_handover_lstm/ (handover_lstm.mat, metrics.json, *.png)
 
 Χρήση:
-    python train_handover_lstm.py --events Dataset/ml_train/seed1/handover_events.mat
+    python train_handover_lstm.py --probes Dataset/handover_probes.mat
 """
 
 import argparse
@@ -115,9 +118,9 @@ def load_events(path: Path):
     return df, seqs, meta
 
 
-def label(df: pd.DataFrame, max_stay: float) -> np.ndarray:
-    return ((df["Outcome"] == "HO") & (df["NextCause"] == "HO")
-            & (df["StayTo_s"] <= max_stay + 1e-9)).to_numpy().astype(int)
+def label(df: pd.DataFrame) -> np.ndarray:
+    """1 = αποτυχία HO (TR 36.839 Ορ. 3): FAIL_RLF, FAIL_T310, FAIL_TARGET."""
+    return df["Outcome"].str.startswith("FAIL").to_numpy().astype(int)
 
 
 class Scaler:
@@ -143,7 +146,7 @@ class Scaler:
         return np.concatenate([s, avail], axis=2).astype(np.float32), x.astype(np.float32)
 
 
-class ShortTosLSTM(nn.Module):
+class HandoverFailLSTM(nn.Module):
     def __init__(self, n_seq, n_stat, hidden):
         super().__init__()
         self.lstm = nn.LSTM(n_seq, hidden, batch_first=True)
@@ -169,7 +172,7 @@ def predict(model, seq, stat):
 def fit(seq, stat, y, hidden, seq_va=None, stat_va=None, y_va=None, epochs=None):
     """Adam + BCE· με σύνολο επικύρωσης: πρόωρη διακοπή στο AP. Επιστρέφει μοντέλο και εποχές."""
     torch.manual_seed(RANDOM_STATE)
-    model = ShortTosLSTM(seq.shape[2], stat.shape[1], hidden)
+    model = HandoverFailLSTM(seq.shape[2], stat.shape[1], hidden)
     opt = torch.optim.Adam(model.parameters(), lr=LR)
     loss_fn = nn.BCEWithLogitsLoss()
     S, X, Y = torch.from_numpy(seq), torch.from_numpy(stat), torch.from_numpy(y.astype(np.float32))
@@ -242,13 +245,13 @@ def plot_pr(y, p, ap, threshold, path):
     fig, ax = plt.subplots(figsize=(11 * CM, 9 * CM))
     ax.plot(rec, prec, lw=1.5, color=BLUE, label=f"LSTM (AP = {ap:.3f})")
     ax.axhline(y.mean(), color=NEUTRAL, ls=":", lw=1.2,
-               label=f"No-skill classifier (Short ToS prevalence {100*y.mean():.2f}%)")
+               label=f"No-skill classifier (failure prevalence {100*y.mean():.2f}%)")
     pt_p = precision_score(y, p > threshold, zero_division=0)
     pt_r = recall_score(y, p > threshold)
     ax.plot(pt_r, pt_p, "o", color=ORANGE, ms=6, label=f"Operating point, threshold {threshold:.3f}")
-    ax.set_xlabel("Recall (share of Short ToS handovers held)")
-    ax.set_ylabel("Precision (share of held handovers that were Short ToS)")
-    ax.set_title("Short ToS prediction on held-out UEs", fontweight="bold")
+    ax.set_xlabel("Recall (share of failing attempts handed over early)")
+    ax.set_ylabel("Precision (share of early handovers that would have failed)")
+    ax.set_title("Handover failure prediction on held-out UEs", fontweight="bold")
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.legend(loc="upper right")
@@ -259,20 +262,18 @@ def plot_pr(y, p, ap, threshold, path):
 
 def main():
     ap_ = argparse.ArgumentParser()
-    ap_.add_argument("--events", nargs="+", type=Path, required=True)
+    ap_.add_argument("--probes", nargs="+", type=Path, required=True)
     ap_.add_argument("--out", type=Path, default=RESULTS_DIR)
     args = ap_.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
-    frames, seq_parts, prov, max_stay = [], [], [], None
-    for p in args.events:
+    frames, seq_parts, prov = [], [], []
+    for p in args.probes:
         df, seqs, meta = load_events(p)
         if int(meta["rngSeed"]) == 42:
             sys.exit(f"{p}: the evaluation seed (42) must not be used for training.")
-        stay = float(meta["pingPongMaxStay_s"])
-        if max_stay is not None and abs(stay - max_stay) > 1e-12:
-            sys.exit(f"{p}: pingPongMaxStay_s {stay} != {max_stay}")
-        max_stay = stay
+        if df["Outcome"].str.endswith("_EARLY").any():
+            sys.exit(f"{p}: run with an ML model; training needs a run without one.")
         frames.append(df)
         seq_parts.append(np.stack([seqs[f] for f in SEQ_FIELDS], axis=2))
         prov.append({"path": str(p), "sha256": file_sha256(p), "rngSeed": int(meta["rngSeed"]),
@@ -284,20 +285,19 @@ def main():
     df["FromSat"] = df["FromNode"].str.startswith("SAT").astype(float)
     df["ToSat"] = df["ToNode"].str.startswith("SAT").astype(float)
     df["ReturnToPrev"] = df["ReturnToPrev"].astype(float)
-    ho = (df["Outcome"] == "HO").to_numpy()
-    unknown = ho & df["Censored"].astype(bool).to_numpy() & (df["StayTo_s"] <= max_stay + 1e-9).to_numpy()
-    keep &= ~unknown
+    keep &= (df["Outcome"] != "OPEN").to_numpy()   # χωρίς έκβαση ως το τέλος της εκτέλεσης
     df, seq = df[keep].reset_index(drop=True), seq[keep]
-    y = label(df, max_stay)
+    y = label(df)
     stat = df[STATIC].to_numpy(dtype=float)
     groups = df["Group"].to_numpy()
-    print(f"Handover commands ({', '.join(TRAIN_POLICIES)}): {len(df)} from {df['Group'].nunique()} UEs, "
-          f"Short ToS {y.sum()} ({100*y.mean():.2f}%) | sequence {seq.shape[1]} steps x {seq.shape[2]}")
+    print(f"Decision points ({', '.join(TRAIN_POLICIES)}): {len(df)} from {df['Group'].nunique()} UEs, "
+          f"failures {y.sum()} ({100*y.mean():.2f}%) | sequence {seq.shape[1]} steps x {seq.shape[2]}")
+    print("  outcomes: " + ", ".join(f"{k} {v}" for k, v in df["Outcome"].value_counts().items()))
 
     gss = GroupShuffleSplit(n_splits=1, test_size=TEST_SIZE, random_state=RANDOM_STATE)
     tr, te = next(gss.split(seq, y, groups))
-    print(f"Training: {len(tr)} ({len(set(groups[tr]))} UEs, {y[tr].sum()} Short ToS) | "
-          f"test: {len(te)} ({len(set(groups[te]))} UEs, {y[te].sum()} Short ToS)")
+    print(f"Training: {len(tr)} ({len(set(groups[tr]))} UEs, {y[tr].sum()} failures) | "
+          f"test: {len(te)} ({len(set(groups[te]))} UEs, {y[te].sum()} failures)")
 
     print(f"Selecting the hidden size ({CV_FOLDS}-fold group CV by UE):")
     cv = {}
@@ -333,7 +333,7 @@ def main():
         "precision": float(precision_score(yte, yhat, zero_division=0)),
         "recall": float(recall_score(yte, yhat)),
         "confusion": {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)},
-        "held_fraction": float(yhat.mean()),
+        "early_fraction": float(yhat.mean()),
     }
     print(json.dumps(metrics_test, indent=2))
     plot_pr(yte, p, metrics_test["average_precision"], threshold, args.out / "precision_recall.png")
@@ -356,8 +356,10 @@ def main():
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
         "versions": {"python": sys.version.split()[0], "torch": torch.__version__,
                      "numpy": np.__version__, "scipy": scipy.__version__, "sklearn": sklearn.__version__},
-        "data": {"files": prov, "policies": list(TRAIN_POLICIES), "shortTosMaxStay_s": max_stay,
-                 "events": int(len(df)), "positives": int(y.sum())},
+        "data": {"files": prov, "policies": list(TRAIN_POLICIES),
+                 "label": "HO failure, TR 36.839 Def. 3 (FAIL_RLF, FAIL_T310, FAIL_TARGET)",
+                 "outcomes": {k: int(v) for k, v in df["Outcome"].value_counts().items()},
+                 "probes": int(len(df)), "positives": int(y.sum())},
         "model": {"type": "LSTM (Hochreiter & Schmidhuber 1997) + dense head", "hidden": hidden,
                   "dense": DENSE, "optimizer": "Adam (Kingma & Ba 2015)", "lr": LR, "batch": BATCH,
                   "epochs": epochs, "seq_fields": SEQ_FIELDS, "static": STATIC},

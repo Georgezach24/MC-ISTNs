@@ -109,9 +109,12 @@ if opts.resume && isfile(checkpointPath) && isfile(opts.datasetPath)
     end
 end
 
+% Σημεία απόφασης της κατάστασης 2 (δεδομένα του ML): δίπλα στα handover_events.
+probesPath = fullfile(fileparts(opts.handoverEventsPath), 'handover_probes.mat');
 if isempty(resumeState)
     if isfile(opts.datasetPath),  delete(opts.datasetPath);  end
     if isfile(opts.handoverEventsPath), delete(opts.handoverEventsPath); end
+    if isfile(probesPath),        delete(probesPath);        end
     if isfile(resultsMat),        delete(resultsMat);        end
     if isfile(checkpointPath),    delete(checkpointPath);    end
 end
@@ -260,6 +263,8 @@ simParameters.Traffic = struct('Model', string(opts.trafficModel), ...
 % Απόφαση HO με ML (TS 38.300 §9.2.3.2.1, TR 37.817 §5.3)· θέλει αρχείο μοντέλου.
 mlGateInfo = struct();
 simParameters.Mobility.MlGate = [];
+% Σημεία απόφασης ανά reportInterval (TS 38.331), με ή χωρίς μοντέλο.
+simParameters.Mobility.ProbeSteps = max(1, ceil(opts.mlReportIntervalMs/(opts.dtSeconds*1000)));
 if ~isempty(opts.mlGatePath) && isfile(opts.mlGatePath)
     [simParameters.Mobility.MlGate, mlGateInfo] = loadHandoverGate(opts.mlGatePath, ...
         max(1, ceil(opts.mlReportIntervalMs/(opts.dtSeconds*1000))));
@@ -405,7 +410,7 @@ policyMetrics = {'MeanCapacity_Mbps','TotalRate_Mbps','FracServed', ...
                  'FracMultiConn','SnAddRate_perUserMin','SnChangeRate_perUserMin', ...
                  'ScgFailRate_perUserMin','SnReleaseRate_perUserMin','RuTerr','RuSat'};
 if hasMlGate
-    policyMetrics{end+1} = 'HoHeldRate_perUserMin';
+    policyMetrics{end+1} = 'HoEarlyRate_perUserMin';
 end
 numPolicy       = numel(policyNames);
 numPolicyMetric = numel(policyMetrics);
@@ -481,6 +486,8 @@ if isempty(resumeState)
     for pL = hoLogPolicies
         openEv.(pL{1}) = struct('Row', zeros(0,1), 'User', zeros(0,1), 'To', strings(0,1), 'Step', zeros(0,1));
     end
+    PR = newEventStore(numel(handoverEventNumNames()), hoHistW);
+    openPr = openEv;
     totalRows     = 0;
     lastRowStep   = 0;
     checksRun     = 0;
@@ -498,6 +505,7 @@ else
     hoHist = R0.hoHist;             acc = R0.acc;
     chunkPol = R0.chunkPol;         EV = R0.EV;
     openEv = R0.openEv;             totalRows = R0.totalRows;
+    PR = R0.PR;                     openPr = R0.openPr;
     lastRowStep = R0.lastRowStep;   checksRun = R0.checksRun;
     gateChecksRun = R0.gateChecksRun; refSnapshot = R0.refSnapshot;
     refChunkTable = R0.refChunkTable; refBestElev = R0.refBestElev;
@@ -556,11 +564,15 @@ while s <= numSteps
         hoHist.Elev(slot,:,:) = channelState.SatElev_deg;
         hoHist.Dist           = channelState.BsDist_m;
         [EV, openEv] = closeHandoverEvents(EV, openEv, hoLogPolicies, decisionState, s, opts.dtSeconds);
+        [PR, openPr] = closeProbeEvents(PR, openPr, hoLogPolicies, decisionState);
         if ~isempty(prevDecisionState)
-            [evNum, evStr, nGate, evSeq] = logHandoverEvents(hoLogPolicies, prevDecisionState, ...
-                decisionState, hoHist, hoHistW, s, opts.dtSeconds, numUsers);
-            gateChecksRun = gateChecksRun + nGate;
+            [evNum, evStr, ~, evSeq] = logHandoverEvents(hoLogPolicies, prevDecisionState, ...
+                decisionState, hoHist, hoHistW, s, opts.dtSeconds, numUsers, "Attempt");
             [EV, openEv] = addHandoverEvents(EV, openEv, evNum, evStr, evSeq, s);
+            [evNum, evStr, nGate, evSeq] = logHandoverEvents(hoLogPolicies, prevDecisionState, ...
+                decisionState, hoHist, hoHistW, s, opts.dtSeconds, numUsers, "Probe");
+            gateChecksRun = gateChecksRun + nGate;
+            [PR, openPr] = addProbeEvents(PR, openPr, evNum, evStr, evSeq, s);
         end
 
         % --- FTP 3: πακέτα που ολοκληρώθηκαν (ρυθμός και καθυστέρηση) ---
@@ -689,6 +701,7 @@ while s <= numSteps
         'walkAzimuthDeg', walkAzimuthDeg, 'channelState', channelState, ...
         'decisionState', decisionState, 'prevServingNode', prevServingNode, ...
         'hoHist', hoHist, 'acc', acc, 'chunkPol', chunkPol, 'EV', EV, 'openEv', openEv, ...
+        'PR', PR, 'openPr', openPr, ...
         'totalRows', totalRows, 'lastRowStep', lastRowStep, 'checksRun', checksRun, ...
         'gateChecksRun', gateChecksRun, 'refSnapshot', refSnapshot, ...
         'refChunkTable', refChunkTable, 'refBestElev', refBestElev, ...
@@ -802,11 +815,7 @@ plotInfo = struct('simDurationS', simulatedTimeS, 'numUsers', numUsers, 'chunkS'
     'cellGeo', cell_geo, 'numCells', numCells, 'bsIsdM', opts.bsIsdM, ...
     'cellBoresightDeg', simParameters.CellBoresightDeg);
 if hasMlGate
-    gType = 'RF'; gHidden = NaN;
-    if isfield(mlGateInfo, 'Type')
-        gType = 'LSTM'; gHidden = mlGateInfo.Hidden;
-    end
-    plotInfo.gate = struct('Type', gType, 'NumTrees', mlGateInfo.NumTrees, 'Hidden', gHidden, ...
+    plotInfo.gate = struct('Type', 'LSTM', 'Hidden', mlGateInfo.Hidden, ...
         'Threshold', mlGateInfo.Threshold);
 end
 save(resultsMat, 'refChunkTable', 'chunkTable', 'policyTable', 'summary', 'plotInfo', '-v7.3');
@@ -815,6 +824,18 @@ outFiles = [{resultsMat}, plotResults(resultsMat, opts.outputDir)];
 
 %% ------------------ Handovers: κλείσιμο και αποθήκευση ------------------
 EV = finishOpenEvents(EV, openEv, numSteps, opts.dtSeconds);
+PR = finishOpenEvents(PR, struct(), numSteps, opts.dtSeconds);   % ανοιχτά: Outcome "OPEN"
+hoMeta = struct( ...
+    'dtSeconds', opts.dtSeconds, 'simDurationS', simulatedTimeS, 'numUsers', numUsers, ...
+    'pingPongMtsS', opts.pingPongMtsS, ...
+    'pingPongMaxStay_s', max(1, ceil(opts.pingPongMtsS/opts.dtSeconds - 1e-9) - 1)*opts.dtSeconds, ...
+    'hysteresisDb', opts.hysteresisDb, ...
+    'timeToTriggerMs', opts.timeToTriggerMs, 'rngSeed', opts.rngSeed, ...
+    'rlfQoutDb', opts.rlfQoutDb, 'rlfQinDb', opts.rlfQinDb, 'rlfT310Ms', opts.rlfT310Ms, ...
+    'rlfN310', opts.rlfN310, 'rlfN311', opts.rlfN311, ...
+    'probeSteps', simParameters.Mobility.ProbeSteps, ...
+    'policies', {hoLogPolicies});
+saveHandoverEvents(PR, probesPath, hoMeta);
 saveHandoverEvents(EV, opts.handoverEventsPath, struct( ...
     'dtSeconds', opts.dtSeconds, 'simDurationS', simulatedTimeS, 'numUsers', numUsers, ...
     'pingPongMtsS', opts.pingPongMtsS, ...
@@ -842,6 +863,9 @@ runParams.datasetSha256    = fileSha256(opts.datasetPath);
 runParams.handoverEventsPath   = opts.handoverEventsPath;
 runParams.handoverEvents       = EV.n;
 runParams.handoverEventsSha256 = fileSha256(opts.handoverEventsPath);
+runParams.handoverProbesPath   = probesPath;
+runParams.handoverProbes       = PR.n;
+runParams.handoverProbesSha256 = fileSha256(probesPath);
 runParams.datasetStride    = opts.datasetStride;
 runParams.datasetSampling_s = opts.datasetStride*opts.dtSeconds;
 runParams.durationRule     = 'one continuous run of simDurationS with numUsers UEs; results = mean over the run';
@@ -953,9 +977,11 @@ nEff = max(1, round(1/ratio));
 end
 
 function [evNum, evStr, gateChecks, evSeq] = logHandoverEvents(pols, prevDec, newDec, H, W, s, dtS, ...
-    numUsers)
-% Ένα δείγμα ανά εντολή HO, με χαρακτηριστικά τη στιγμή της απόφασης.
-% Outcome (TR 36.839 Ορ. 3): "HO", "HOF_T310", "HOF_TARGET".
+    numUsers, kind)
+% Ένα δείγμα ανά εντολή HO (kind "Attempt") ή ανά σημείο απόφασης της
+% κατάστασης 2 (kind "Probe"), με χαρακτηριστικά τη στιγμή της απόφασης.
+% Attempt, Outcome (TR 36.839 Ορ. 3): "HO", "HOF_T310", "HOF_TARGET".
+% Probe, Outcome: η έκβαση της προσπάθειας (probeOutcome)· "OPEN" ως τότε.
 evNum = zeros(0, numel(handoverEventNumNames()));
 evStr = strings(0, 6);
 evSeq = zeros(0, W, 4);
@@ -964,14 +990,22 @@ tNow  = (s-1)*dtS;
 for pI = 1:numel(pols)
     pol = pols{pI};
     pN  = prevDec.(pol).Node;
-    isAtt = newDec.(pol).Attempt ~= "";
+    fld = char(kind);
+    isAtt = newDec.(pol).(fld) ~= "";
     for u = find(isAtt)'
         f = pN(u);
-        g = newDec.(pol).Attempt(u);
-        switch newDec.(pol).Cause(u)
-            case "HO",  outcome = "HO";
-            case "HOF", outcome = "HOF_TARGET";
-            otherwise,  outcome = "HOF_T310";
+        g = newDec.(pol).(fld)(u);
+        if kind == "Probe"
+            outcome = "OPEN";
+            if newDec.(pol).Attempt(u) == g   % ML: εντολή στο ίδιο βήμα
+                outcome = probeOutcome(newDec.(pol), u, g);
+            end
+        else
+            switch newDec.(pol).Cause(u)
+                case "HO",  outcome = "HO";
+                case "HOF", outcome = "HOF_TARGET";
+                otherwise,  outcome = "HOF_T310";
+            end
         end
         fromSat = startsWith(f, "SAT");
         toSat   = startsWith(g, "SAT");
@@ -1007,8 +1041,8 @@ for pI = 1:numel(pols)
             seq(k,:) = [histMeas(H, W, s, lag, u, f), histMeas(H, W, s, lag, u, g), ...
                         histElev(H, W, s, lag, u, f), histElev(H, W, s, lag, u, g)];
         end
-        % *ML: ό,τι είδε το μοντέλο πρέπει να είναι ίδιο bit προς bit.
-        if isfield(newDec.(pol), 'GateFeat') && any(isfinite(newDec.(pol).GateFeat(u,:)))
+        % ML: ό,τι είδε το μοντέλο πρέπει να είναι ίδιο bit προς bit.
+        if kind == "Probe" && isfield(newDec.(pol), 'GateFeat') && any(isfinite(newDec.(pol).GateFeat(u,:)))
             gf = newDec.(pol).GateFeat(u,:);
             if ~isequaln(gf, [feat, reshape(seq, 1, [])])
                 error('runSimulation:GateFeatureMismatch', ...
@@ -1169,50 +1203,13 @@ if cond, s = a; else, s = b; end
 end
 
 function [G, info] = loadHandoverGate(path, reportSteps)
-% Φόρτωση μοντέλου (LSTM ή Random Forest)· έλεγχος ίδιων πιθανοτήτων με την Python.
+% Φόρτωση του LSTM· έλεγχος ίδιων πιθανοτήτων με την Python.
 S = load(path);
+if ~isfield(S, 'Wih')
+    error('runSimulation:GateModel', '%s is not an LSTM model of train_handover_lstm.py.', path);
+end
 allNames = [handoverFeatures(), {'FromSat','ToSat'}];
-if isfield(S, 'Wih')
-    [G, info] = loadLstmGate(S, path, reportSteps, allNames);
-    return;
-end
-featNames = cellstr(S.FeatureNames);
-[ok, featIdx] = ismember(featNames, allNames);
-if ~all(ok)
-    error('runSimulation:GateFeatures', ...
-        'Model %s requires features that the simulation does not provide: %s', ...
-        path, strjoin(featNames(~ok), ', '));
-end
-M = struct('Roots', double(S.Roots(:)), 'Feature', double(S.Feature(:)), ...
-    'Threshold', double(S.Threshold(:)), 'Left', double(S.Left(:)), ...
-    'Right', double(S.Right(:)), 'Value', double(S.Value(:)), ...
-    'MaxDepth', double(S.MaxDepth), 'Sentinel', double(S.Sentinel));
-testX = double(S.TestX);
-testP = double(S.TestP(:));
-pM = zeros(size(testP));
-for i = 1:numel(testP)
-    pM(i) = handoverGatePredict(M, testX(i,:));
-end
-maxErr = max(abs(pM - testP));
-if ~(maxErr <= 1e-12)
-    error('runSimulation:GatePredict', ...
-        ['handoverGatePredict differs from scikit-learn on the self-test ' ...
-         'samples of %s (max difference %g).'], path, maxErr);
-end
-G = struct('Type', 'rf', 'Model', M, 'Threshold', double(S.Threshold_p), ...
-    'FeatIdx', featIdx(:)', 'StatIdx', [], 'ReportSteps', reportSteps);
-info = struct('Path', path, 'Sha256', fileSha256(path), ...
-    'Threshold', G.Threshold, 'NumTrees', numel(M.Roots), ...
-    'Features', strjoin(featNames, ', '), 'ReportSteps', reportSteps, ...
-    'SelfTestSamples', numel(testP), 'SelfTestMaxErr', maxErr);
-if isfield(S, 'Meta')
-    info.Meta = S.Meta;
-end
-fprintf('  ML handover gate: %s\n', path);
-fprintf('    %d trees, %d features, threshold %.3f, reportInterval %d steps\n', ...
-    numel(M.Roots), numel(featIdx), G.Threshold, reportSteps);
-fprintf('    same probabilities as scikit-learn on %d self-test samples (max difference %.1e)\n', ...
-    numel(testP), maxErr);
+[G, info] = loadLstmGate(S, path, reportSteps, allNames);
 end
 
 function validateUserState(user_geo, bsImageGeo, wgs84, ueHeightM, d2dMin, d2dMax, minDistBs, stepIdx)
@@ -1442,6 +1439,69 @@ for pI = 1:numel(pols)
 end
 end
 
+function [PR, openPr] = addProbeEvents(PR, openPr, evNum, evStr, evSeq, s)
+% Νέα σημεία απόφασης· όσα δεν έκλεισαν στο ίδιο βήμα περιμένουν την έκβαση.
+k = size(evNum,1);
+if k == 0
+    return;
+end
+isOpen = evStr(:,6) == "OPEN";
+evStr(isOpen,6) = "HO";   % το addHandoverEvents ανοίγει μόνο όσα έχουν "HO"
+[PR, openPr] = addHandoverEvents(PR, openPr, evNum, evStr, evSeq, s);
+rows = PR.n - k + (1:k)';
+PR.Str(rows(isOpen),6) = "OPEN";
+end
+
+function [PR, openPr] = closeProbeEvents(PR, openPr, pols, dec)
+% Έκβαση της προσπάθειας κάθε ανοιχτού σημείου απόφασης (probeOutcome).
+for pI = 1:numel(pols)
+    pol = pols{pI};
+    O = openPr.(pol);
+    if isempty(O.Row)
+        continue;
+    end
+    done = false(size(O.Row));
+    for i = 1:numel(O.Row)
+        o = probeOutcome(dec.(pol), O.User(i), O.To(i));
+        if o ~= ""
+            PR.Str(O.Row(i),6) = o;
+            done(i) = true;
+        end
+    end
+    O.Row = O.Row(~done); O.User = O.User(~done); O.To = O.To(~done); O.Step = O.Step(~done);
+    openPr.(pol) = O;
+end
+end
+
+function o = probeOutcome(dec, u, g)
+% Έκβαση της προσπάθειας HO προς g (κατάσταση 2, TR 36.839 Ορ. 3) στο βήμα:
+%   "FAIL_RLF"     RLF στην κατάσταση 2
+%   "FAIL_T310"    εντολή HO με τον T310 να τρέχει (κριτήριο 1)
+%   "FAIL_TARGET"  ο στόχος κάτω από Qout (κατάσταση 3)
+%   "HO"           επιτυχές HO προς g
+%   "CANCEL"       η συνθήκη A3 προς g έπαψε (ή άλλαξε ο υποψήφιος)
+%   ""             ακόμα ανοιχτή
+% "_EARLY": η εντολή δόθηκε νωρίτερα από το ML (σημείο απόφασης και εντολή στο ίδιο βήμα).
+o = "";
+early = dec.Probe(u) == g && dec.Attempt(u) == g;
+if dec.HoFail(u) && dec.Cause(u) == "RLF"
+    o = "FAIL_RLF";
+elseif dec.HoFail(u) && dec.Attempt(u) == g
+    if dec.Cause(u) == "HOF"
+        o = "FAIL_TARGET";
+    else
+        o = "FAIL_T310";
+    end
+elseif dec.Cause(u) == "HO" && dec.Attempt(u) == g
+    o = "HO";
+elseif dec.Pending(u) ~= g
+    o = "CANCEL";
+end
+if early && o ~= ""
+    o = o + "_EARLY";
+end
+end
+
 function EV = finishOpenEvents(EV, openEv, numSteps, dtS)
 % HO χωρίς αλλαγή ως το τέλος της εκτέλεσης: λογοκριμένα (Censored).
 fn = fieldnames(openEv);
@@ -1521,9 +1581,9 @@ if ~(maxErr <= 1e-4)
          '(max difference %g).'], path, maxErr);
 end
 G = struct('Type', 'lstm', 'Model', M, 'Threshold', double(S.Threshold_p), ...
-    'FeatIdx', [], 'StatIdx', statIdx(:)', 'ReportSteps', reportSteps);
+    'StatIdx', statIdx(:)', 'ReportSteps', reportSteps);
 info = struct('Path', path, 'Sha256', fileSha256(path), 'Type', 'LSTM', ...
-    'Threshold', G.Threshold, 'NumTrees', NaN, 'Hidden', M.Hidden, ...
+    'Threshold', G.Threshold, 'Hidden', M.Hidden, ...
     'Features', strjoin(statNames, ', '), 'ReportSteps', reportSteps, ...
     'SelfTestSamples', numel(testP), 'SelfTestMaxErr', maxErr);
 fprintf('  ML handover gate: %s\n', path);
