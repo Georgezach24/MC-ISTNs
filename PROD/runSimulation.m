@@ -1462,7 +1462,9 @@ for pI = 1:numel(pols)
     end
     done = false(size(O.Row));
     for i = 1:numel(O.Row)
-        o = probeOutcome(dec.(pol), O.User(i), O.To(i));
+        % Σημείο απόφασης προηγούμενου βήματος: ποτέ "_EARLY" (το ML αποφασίζει στο
+        % σημείο του βήματος της εντολής, που καταγράφεται στο logHandoverEvents).
+        o = probeOutcome(dec.(pol), O.User(i), O.To(i), false);
         if o ~= ""
             PR.Str(O.Row(i),6) = o;
             done(i) = true;
@@ -1473,7 +1475,7 @@ for pI = 1:numel(pols)
 end
 end
 
-function o = probeOutcome(dec, u, g)
+function o = probeOutcome(dec, u, g, sameStep)
 % Έκβαση της προσπάθειας HO προς g (κατάσταση 2, TR 36.839 Ορ. 3) στο βήμα:
 %   "FAIL_RLF"     RLF στην κατάσταση 2
 %   "FAIL_T310"    εντολή HO με τον T310 να τρέχει (κριτήριο 1)
@@ -1481,9 +1483,13 @@ function o = probeOutcome(dec, u, g)
 %   "HO"           επιτυχές HO προς g
 %   "CANCEL"       η συνθήκη A3 προς g έπαψε (ή άλλαξε ο υποψήφιος)
 %   ""             ακόμα ανοιχτή
-% "_EARLY": η εντολή δόθηκε νωρίτερα από το ML (σημείο απόφασης και εντολή στο ίδιο βήμα).
+% "_EARLY": η εντολή δόθηκε νωρίτερα από το ML (σημείο απόφασης και εντολή στο ίδιο βήμα)·
+% sameStep = false για σημείο απόφασης προηγούμενου βήματος (ποτέ "_EARLY").
+if nargin < 4
+    sameStep = true;
+end
 o = "";
-early = dec.Probe(u) == g && dec.Attempt(u) == g;
+early = sameStep && dec.Probe(u) == g && dec.Attempt(u) == g;
 if dec.HoFail(u) && dec.Cause(u) == "RLF"
     o = "FAIL_RLF";
 elseif dec.HoFail(u) && dec.Attempt(u) == g

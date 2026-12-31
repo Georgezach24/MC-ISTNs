@@ -10,3 +10,6 @@ Handover_Strategies_for_Low-Altitude_Wireless_Networks_LAWN_in_6G_Evolution_and_
 
 # Αρχεία MATLAB (.mat): μεγάλα, δεν ανεβαίνουν στο GitHub.
 *.mat
+
+# Python cache
+__pycache__/
