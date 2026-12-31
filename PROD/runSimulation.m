@@ -149,7 +149,7 @@ cellRadiusM = opts.bsIsdM / sqrt(3);   % ακτίνα εξαγώνου (κορυ
 % Wrap-around: 6 αντίγραφα του πλέγματος· κάθε ζεύξη από το πλησιέστερο.
 R = opts.bsRings;
 wrapQR = [0 0; 2*R+1 -R; R R+1; -R-1 2*R+1; -(2*R+1) R; -R -(R+1); R+1 -(2*R+1)];
-wrapShiftM = opts.bsIsdM * [wrapQR(:,1) + wrapQR(:,2)/2, wrapQR(:,2)*sqrt(3)/2];
+wrapShiftM = opts.bsIsdM * [wrapQR(:,1) + wrapQR(:,2)/2, wrapQR(:,2)*sqrt(3)/2] * hexGridRotation()';
 if ~opts.wrapAround
     wrapShiftM = wrapShiftM(1,:);
 end
@@ -281,7 +281,7 @@ satParameters.AntennaGain = 30;
 satParameters.EirpDensityDbwPerMHz = 34;
 satParameters.EIRP = satParameters.EirpDensityDbwPerMHz + 10*log10(satParameters.Bandwidth/1e6) + 30;
 satParameters.TxPower = satParameters.EIRP - satParameters.AntennaGain;
-satParameters.MinElevationDeg = 20;
+satParameters.MinElevationDeg = 20;   % μάσκα ανύψωσης: TR 38.811 Πίν. 4.5-2 (Non GSO, 10°-30°)
 % Κανάλι: TR 38.811 §6.6.1-6.6.2 (LOS, SF, CL), §6.6.4 (αέρια), §6.7.2 (K).
 satParameters.ChannelModel = string(opts.satChannelModel);
 satParameters.NtnScenario  = string(opts.ntnScenario);
@@ -1315,11 +1315,19 @@ for q = -numRings:numRings
         offsets(end+1,:) = isdM * [q + r/2, r*sqrt(3)/2]; %#ok<AGROW>
     end
 end
+offsets = offsets * hexGridRotation()';
 % Ο κεντρικός σταθμός πρώτος (BS1), οι υπόλοιποι κατά απόσταση και αζιμούθιο.
 distRel = round(hypot(offsets(:,1), offsets(:,2)) / isdM * 1e6) / 1e6;
 azDeg   = mod(round(atan2d(offsets(:,1), offsets(:,2)) * 1e6) / 1e6, 360);
 [~, order] = sortrows([distRel azDeg]);
 offsets = offsets(order,:);
+end
+
+function M = hexGridRotation()
+% Στροφή 30° του πλέγματος: γείτονες στις 30°, 90°, ..., 330° (από ανατολή, αριστερόστροφα). Με τομείς
+% 30°/150°/270° (TR 38.901 Πίν. 7.8-1) και ακτίνα κελιού ISD/3, τα εξαγωνικά κελιά των τριών τομέων έχουν
+% κοινή κορυφή το site και καλύπτουν το επίπεδο χωρίς επικάλυψη· κάθε τομέας κοιτά προς γειτονικό site.
+M = [cosd(30) -sind(30); sind(30) cosd(30)];
 end
 
 function printUserTable(numUsers, bestNodeVec, bestNodeTypeVec, bestDistanceVec, bestPathLossVec, ...
